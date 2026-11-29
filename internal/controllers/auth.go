@@ -53,9 +53,10 @@ func validateGoogleAccessToken(accessToken string, clientID string) (map[string]
 		return nil, err
 	}
 
-	// Verify audience matches our client ID
-	if aud, ok := result["aud"].(string); ok && aud != clientID {
-		return nil, fmt.Errorf("audience mismatch")
+	if clientID != "" {
+		if aud, ok := result["aud"].(string); ok && aud != clientID {
+			return nil, fmt.Errorf("audience mismatch")
+		}
 	}
 
 	return result, nil

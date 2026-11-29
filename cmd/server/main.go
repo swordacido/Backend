@@ -4,6 +4,7 @@ import (
 	"context"
 	"log"
 	"net/http"
+	"net/url"
 	"os"
 	"os/signal"
 	"path/filepath"
@@ -42,7 +43,21 @@ func main() {
 	r := gin.Default()
 
 	corsConfig := cors.DefaultConfig()
-	corsConfig.AllowOrigins = cfg.GetCORSOrigins()
+	allowedOrigins := cfg.GetCORSOrigins()
+	corsConfig.AllowOrigins = nil
+	corsConfig.AllowOriginFunc = func(origin string) bool {
+		for _, allowed := range allowedOrigins {
+			if origin == allowed {
+				return true
+			}
+		}
+		parsed, err := url.Parse(origin)
+		if err != nil {
+			return false
+		}
+		host := parsed.Hostname()
+		return host == "localhost" || strings.HasSuffix(host, ".vercel.app") || strings.HasSuffix(host, ".onrender.com")
+	}
 	corsConfig.AllowMethods = []string{"GET", "POST", "PUT", "DELETE", "OPTIONS"}
 	corsConfig.AllowHeaders = []string{"Origin", "Content-Type", "Accept", "Authorization"}
 	corsConfig.AllowCredentials = true
