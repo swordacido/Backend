@@ -6,6 +6,8 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"path/filepath"
+	"strings"
 	"syscall"
 	"time"
 
@@ -47,12 +49,26 @@ func main() {
 	corsConfig.MaxAge = 12 * 60 * 60
 	r.Use(cors.New(corsConfig))
 
-	r.Static("/uploads", "./public/uploads")
+	r.GET("/uploads/:filename", controllers.ServeUpload)
 
 	// Serve Angular production build
 	r.Static("/assets", "./public/assets")
 	r.StaticFile("/favicon.ico", "./public/favicon.ico")
 	r.NoRoute(func(c *gin.Context) {
+		if strings.HasPrefix(c.Request.URL.Path, "/api/") {
+			c.JSON(http.StatusNotFound, gin.H{"error": "Not found"})
+			return
+		}
+
+		relPath := strings.TrimPrefix(c.Request.URL.Path, "/")
+		if relPath != "" && !strings.Contains(relPath, "..") {
+			candidate := filepath.Join("./public", relPath)
+			if info, err := os.Stat(candidate); err == nil && !info.IsDir() {
+				c.File(candidate)
+				return
+			}
+		}
+
 		c.File("./public/index.html")
 	})
 
@@ -63,6 +79,7 @@ func main() {
 	authController := controllers.NewAuthController(cfg)
 	productController := controllers.NewProductController()
 	ventasController := controllers.NewVentasController()
+	chatController := controllers.NewChatController()
 
 	api := r.Group("/api/v1")
 	{
@@ -86,6 +103,7 @@ func main() {
 
 			authenticatedProducts := authenticated.Group("/products")
 			{
+				authenticatedProducts.GET("/mine", middleware.RBACMiddleware(models.RoleVENDEDOR, models.RoleADMIN), productController.GetMyProducts)
 				authenticatedProducts.POST("", productController.CreateProduct)
 				authenticatedProducts.PUT("/:id", productController.UpdateProduct)
 				authenticatedProducts.DELETE("/:id", productController.DeleteProduct)
@@ -98,12 +116,19 @@ func main() {
 				ventas.POST("", ventasController.CreateVenta)
 			}
 
-		admin := authenticated.Group("/admin")
-		admin.Use(middleware.RBACMiddleware(models.RoleADMIN))
-		{
-			admin.GET("/ventas", ventasController.GetVentas)
-			admin.GET("/users", authController.GetUsers)
-		}
+			chat := authenticated.Group("/chat")
+			{
+				chat.GET("", chatController.GetMessages)
+				chat.POST("", middleware.RBACMiddleware(models.RoleCLIENTE, models.RoleVENDEDOR), chatController.SendMessage)
+				chat.PUT("/:id/reply", middleware.RBACMiddleware(models.RoleADMIN), chatController.ReplyMessage)
+			}
+
+			admin := authenticated.Group("/admin")
+			admin.Use(middleware.RBACMiddleware(models.RoleADMIN))
+			{
+				admin.GET("/ventas", ventasController.GetVentas)
+				admin.GET("/users", authController.GetUsers)
+			}
 		}
 	}
 

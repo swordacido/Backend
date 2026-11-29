@@ -10,11 +10,12 @@ import (
 )
 
 type Config struct {
-	MongoURI         string
-	JWT_SECRET       string
-	GOOGLE_CLIENT_ID string
-	PORT             string
-	CORS_ORIGINS     string
+	MongoURI            string
+	JWT_SECRET          string
+	GOOGLE_CLIENT_ID    string
+	PORT                string
+	CORS_ORIGINS        string
+	RENDER_EXTERNAL_URL string
 }
 
 func LoadConfig() *Config {
@@ -24,11 +25,12 @@ func LoadConfig() *Config {
 	}
 
 	return &Config{
-		MongoURI:         getEnv("MONGO_URI", "mongodb://localhost:27017/huasteca"),
-		JWT_SECRET:       getEnv("JWT_SECRET", "default-secret"),
-		GOOGLE_CLIENT_ID: getEnv("GOOGLE_CLIENT_ID", ""),
-		PORT:             getEnv("PORT", "8080"),
-		CORS_ORIGINS:     getEnv("CORS_ORIGINS", "http://localhost:4200"),
+		MongoURI:            getEnv("MONGO_URI", "mongodb://localhost:27017/huasteca"),
+		JWT_SECRET:          getEnv("JWT_SECRET", "default-secret"),
+		GOOGLE_CLIENT_ID:    getEnv("GOOGLE_CLIENT_ID", ""),
+		PORT:                getEnv("PORT", "8080"),
+		CORS_ORIGINS:        getEnv("CORS_ORIGINS", "http://localhost:4200"),
+		RENDER_EXTERNAL_URL: getEnv("RENDER_EXTERNAL_URL", ""),
 	}
 }
 
@@ -56,5 +58,24 @@ func (c *Config) GetServerAddress() string {
 }
 
 func (c *Config) GetCORSOrigins() []string {
-	return strings.Split(c.CORS_ORIGINS, ",")
+	origins := []string{}
+	seen := map[string]bool{}
+	add := func(origin string) {
+		origin = strings.TrimSpace(origin)
+		if origin == "" || seen[origin] {
+			return
+		}
+		seen[origin] = true
+		origins = append(origins, origin)
+	}
+
+	for _, origin := range strings.Split(c.CORS_ORIGINS, ",") {
+		add(origin)
+	}
+	add(c.RENDER_EXTERNAL_URL)
+
+	if len(origins) == 0 {
+		add("http://localhost:4200")
+	}
+	return origins
 }

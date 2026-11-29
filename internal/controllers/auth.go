@@ -161,6 +161,7 @@ func (ac *AuthController) GetCurrentUser(c *gin.Context) {
 		return
 	}
 
+	user.PictureURL = absoluteURL(c, user.PictureURL)
 	c.JSON(http.StatusOK, gin.H{"user": user})
 }
 
@@ -186,7 +187,7 @@ func (ac *AuthController) UpdateProfile(c *gin.Context) {
 	update := bson.M{
 		"$set": bson.M{
 			"name":        req.Name,
-			"picture_url":  req.PictureURL,
+			"picture_url": req.PictureURL,
 			"updated_at":  time.Now(),
 		},
 	}
@@ -198,8 +199,12 @@ func (ac *AuthController) UpdateProfile(c *gin.Context) {
 	}
 
 	var updatedUser models.User
-	usersCollection.FindOne(c.Request.Context(), bson.M{"_id": userID}).Decode(&updatedUser)
+	if err := usersCollection.FindOne(c.Request.Context(), bson.M{"_id": userID}).Decode(&updatedUser); err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "Failed to load updated profile"})
+		return
+	}
 
+	updatedUser.PictureURL = absoluteURL(c, updatedUser.PictureURL)
 	c.JSON(http.StatusOK, gin.H{"user": updatedUser})
 }
 
@@ -213,7 +218,7 @@ func (ac *AuthController) GetUsers(c *gin.Context) {
 	}
 	defer cursor.Close(c.Request.Context())
 
-	var users []models.User
+	users := []models.User{}
 	if err := cursor.All(c.Request.Context(), &users); err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "Failed to decode users"})
 		return
@@ -264,6 +269,15 @@ func (ac *AuthController) UploadProfileImage(c *gin.Context) {
 	defer out.Close()
 
 	if _, err := io.Copy(out, file); err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "Failed to save file"})
+		return
+	}
+
+	if _, err := file.Seek(0, io.SeekStart); err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "Failed to read file"})
+		return
+	}
+	if err := saveUpload(c.Request.Context(), filename, file, contentType); err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "Failed to save file"})
 		return
 	}

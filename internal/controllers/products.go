@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"strings"
 	"time"
 
 	"github.com/gin-gonic/gin"
@@ -23,6 +24,44 @@ func NewProductController() *ProductController {
 	return &ProductController{}
 }
 
+func requestScheme(c *gin.Context) string {
+	if forwarded := c.GetHeader("X-Forwarded-Proto"); forwarded != "" {
+		return strings.TrimSpace(strings.Split(forwarded, ",")[0])
+	}
+	if c.Request.TLS != nil {
+		return "https"
+	}
+	return "http"
+}
+
+func absoluteURL(c *gin.Context, path string) string {
+	if path == "" || path[0] != '/' {
+		return path
+	}
+	return requestScheme(c) + "://" + c.Request.Host + path
+}
+
+func relativeURL(c *gin.Context, value string) string {
+	prefix := requestScheme(c) + "://" + c.Request.Host
+	if strings.HasPrefix(value, prefix+"/") {
+		return strings.TrimPrefix(value, prefix)
+	}
+	return value
+}
+
+func displayProduct(c *gin.Context, product *models.Product) {
+	if product.ImagenURL == "" && len(product.Imagenes) > 0 {
+		product.ImagenURL = product.Imagenes[0]
+	}
+	if len(product.Imagenes) == 0 && product.ImagenURL != "" {
+		product.Imagenes = []string{product.ImagenURL}
+	}
+	product.ImagenURL = absoluteURL(c, product.ImagenURL)
+	for i := range product.Imagenes {
+		product.Imagenes[i] = absoluteURL(c, product.Imagenes[i])
+	}
+}
+
 func (pc *ProductController) GetProducts(c *gin.Context) {
 	productsCollection := database.GetCollection("products")
 
@@ -36,18 +75,51 @@ func (pc *ProductController) GetProducts(c *gin.Context) {
 	}
 	defer cursor.Close(ctx)
 
-	var products []models.Product
+	products := []models.Product{}
 	if err := cursor.All(ctx, &products); err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "Failed to decode products"})
 		return
 	}
 
-	// Convert relative URLs to absolute URLs
-	baseURL := "http://" + c.Request.Host
 	for i := range products {
-		if products[i].ImagenURL != "" && products[i].ImagenURL[0] == '/' {
-			products[i].ImagenURL = baseURL + products[i].ImagenURL
-		}
+		displayProduct(c, &products[i])
+	}
+
+	c.JSON(http.StatusOK, gin.H{"products": products})
+}
+
+func (pc *ProductController) GetMyProducts(c *gin.Context) {
+	userID, exists := c.Get("user_id")
+	if !exists {
+		c.JSON(http.StatusUnauthorized, gin.H{"error": "User not authenticated"})
+		return
+	}
+
+	vendorID, ok := userID.(primitive.ObjectID)
+	if !ok {
+		c.JSON(http.StatusUnauthorized, gin.H{"error": "Invalid user"})
+		return
+	}
+
+	ctx, cancel := context.WithTimeout(c.Request.Context(), 10*time.Second)
+	defer cancel()
+
+	productsCollection := database.GetCollection("products")
+	cursor, err := productsCollection.Find(ctx, bson.M{"vendedor_id": vendorID})
+	if err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "Failed to fetch products"})
+		return
+	}
+	defer cursor.Close(ctx)
+
+	products := []models.Product{}
+	if err := cursor.All(ctx, &products); err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "Failed to decode products"})
+		return
+	}
+
+	for i := range products {
+		displayProduct(c, &products[i])
 	}
 
 	c.JSON(http.StatusOK, gin.H{"products": products})
@@ -70,11 +142,7 @@ func (pc *ProductController) GetProduct(c *gin.Context) {
 		return
 	}
 
-	// Convert relative URL to absolute URL
-	baseURL := "http://" + c.Request.Host
-	if product.ImagenURL != "" && product.ImagenURL[0] == '/' {
-		product.ImagenURL = baseURL + product.ImagenURL
-	}
+	displayProduct(c, &product)
 
 	c.JSON(http.StatusOK, gin.H{"product": product})
 }
@@ -87,17 +155,30 @@ func (pc *ProductController) CreateProduct(c *gin.Context) {
 	}
 
 	type ProductInput struct {
-		Nombre      string  `json:"nombre" binding:"required"`
-		Descripcion string  `json:"descripcion"`
-		Precio      float64 `json:"precio" binding:"required,gt=0"`
-		Stock       int     `json:"stock" binding:"gte=0"`
-		ImagenURL   string  `json:"imagen_url"`
+		Nombre      string   `json:"nombre" binding:"required"`
+		Descripcion string   `json:"descripcion"`
+		Precio      float64  `json:"precio" binding:"required,gt=0"`
+		Stock       int      `json:"stock" binding:"gte=0"`
+		Categoria   string   `json:"categoria"`
+		ImagenURL   string   `json:"imagen_url"`
+		Imagenes    []string `json:"imagenes"`
 	}
 
 	var input ProductInput
 	if err := c.ShouldBindJSON(&input); err != nil {
 		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
 		return
+	}
+
+	if len(input.Imagenes) == 0 && input.ImagenURL != "" {
+		input.Imagenes = []string{input.ImagenURL}
+	}
+	if len(input.Imagenes) > 0 && input.ImagenURL == "" {
+		input.ImagenURL = input.Imagenes[0]
+	}
+	input.ImagenURL = relativeURL(c, input.ImagenURL)
+	for i := range input.Imagenes {
+		input.Imagenes[i] = relativeURL(c, input.Imagenes[i])
 	}
 
 	productsCollection := database.GetCollection("products")
@@ -108,7 +189,9 @@ func (pc *ProductController) CreateProduct(c *gin.Context) {
 		Descripcion: input.Descripcion,
 		Precio:      input.Precio,
 		Stock:       input.Stock,
+		Categoria:   input.Categoria,
 		ImagenURL:   input.ImagenURL,
+		Imagenes:    input.Imagenes,
 		VendedorID:  userID.(primitive.ObjectID),
 		CreatedAt:   time.Now(),
 		UpdatedAt:   time.Now(),
@@ -139,11 +222,13 @@ func (pc *ProductController) UpdateProduct(c *gin.Context) {
 	}
 
 	type ProductInput struct {
-		Nombre      string  `json:"nombre"`
-		Descripcion string  `json:"descripcion"`
-		Precio      float64 `json:"precio"`
-		Stock       int     `json:"stock"`
-		ImagenURL   string  `json:"imagen_url"`
+		Nombre      *string  `json:"nombre"`
+		Descripcion *string  `json:"descripcion"`
+		Precio      *float64 `json:"precio"`
+		Stock       *int     `json:"stock"`
+		Categoria   *string  `json:"categoria"`
+		ImagenURL   *string  `json:"imagen_url"`
+		Imagenes    []string `json:"imagenes"`
 	}
 
 	var input ProductInput
@@ -169,26 +254,50 @@ func (pc *ProductController) UpdateProduct(c *gin.Context) {
 		return
 	}
 
+	if input.ImagenURL != nil {
+		normalized := relativeURL(c, *input.ImagenURL)
+		input.ImagenURL = &normalized
+	}
+	for i := range input.Imagenes {
+		input.Imagenes[i] = relativeURL(c, input.Imagenes[i])
+	}
+
 	update := bson.M{
 		"$set": bson.M{
 			"updated_at": time.Now(),
 		},
 	}
 
-	if input.Nombre != "" {
-		update["$set"].(bson.M)["nombre"] = input.Nombre
+	if input.Nombre != nil && *input.Nombre != "" {
+		update["$set"].(bson.M)["nombre"] = *input.Nombre
 	}
-	if input.Descripcion != "" {
-		update["$set"].(bson.M)["descripcion"] = input.Descripcion
+	if input.Descripcion != nil {
+		update["$set"].(bson.M)["descripcion"] = *input.Descripcion
 	}
-	if input.Precio > 0 {
-		update["$set"].(bson.M)["precio"] = input.Precio
+	if input.Precio != nil && *input.Precio > 0 {
+		update["$set"].(bson.M)["precio"] = *input.Precio
 	}
-	if input.Stock >= 0 {
-		update["$set"].(bson.M)["stock"] = input.Stock
+	if input.Stock != nil && *input.Stock >= 0 {
+		update["$set"].(bson.M)["stock"] = *input.Stock
 	}
-	if input.ImagenURL != "" {
-		update["$set"].(bson.M)["imagen_url"] = input.ImagenURL
+	if input.Categoria != nil {
+		update["$set"].(bson.M)["categoria"] = *input.Categoria
+	}
+	if input.Imagenes != nil {
+		update["$set"].(bson.M)["imagenes"] = input.Imagenes
+		if input.ImagenURL == nil {
+			if len(input.Imagenes) > 0 {
+				update["$set"].(bson.M)["imagen_url"] = input.Imagenes[0]
+			} else {
+				update["$set"].(bson.M)["imagen_url"] = ""
+			}
+		}
+	}
+	if input.ImagenURL != nil {
+		update["$set"].(bson.M)["imagen_url"] = *input.ImagenURL
+		if input.Imagenes == nil {
+			update["$set"].(bson.M)["imagenes"] = []string{*input.ImagenURL}
+		}
 	}
 
 	_, err = productsCollection.UpdateOne(c.Request.Context(), bson.M{"_id": productID}, update)
@@ -266,7 +375,7 @@ func (pc *ProductController) UploadImage(c *gin.Context) {
 	}
 
 	ext := filepath.Ext(header.Filename)
-	filename := fmt.Sprintf("%d_%s%s", time.Now().Unix(), userID.(primitive.ObjectID).Hex(), ext)
+	filename := fmt.Sprintf("%d_%s%s", time.Now().UnixNano(), userID.(primitive.ObjectID).Hex(), ext)
 	uploadPath := filepath.Join("./public/uploads", filename)
 
 	if err := os.MkdirAll("./public/uploads", 0755); err != nil {
@@ -282,6 +391,15 @@ func (pc *ProductController) UploadImage(c *gin.Context) {
 	defer out.Close()
 
 	if _, err := io.Copy(out, file); err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "Failed to save file"})
+		return
+	}
+
+	if _, err := file.Seek(0, io.SeekStart); err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "Failed to read file"})
+		return
+	}
+	if err := saveUpload(c.Request.Context(), filename, file, contentType); err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "Failed to save file"})
 		return
 	}
