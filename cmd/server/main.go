@@ -58,15 +58,13 @@ func main() {
 		host := parsed.Hostname()
 		return host == "localhost" || strings.HasSuffix(host, ".vercel.app") || strings.HasSuffix(host, ".onrender.com")
 	}
-	corsConfig.AllowMethods = []string{"GET", "POST", "PUT", "DELETE", "OPTIONS"}
+	corsConfig.AllowMethods = []string{"GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"}
 	corsConfig.AllowHeaders = []string{"Origin", "Content-Type", "Accept", "Authorization"}
 	corsConfig.AllowCredentials = true
 	corsConfig.MaxAge = 12 * 60 * 60
 	r.Use(cors.New(corsConfig))
 
 	r.GET("/uploads/:filename", controllers.ServeUpload)
-
-	// Serve Angular production build
 	r.Static("/assets", "./public/assets")
 	r.StaticFile("/favicon.ico", "./public/favicon.ico")
 	r.NoRoute(func(c *gin.Context) {
@@ -74,7 +72,6 @@ func main() {
 			c.JSON(http.StatusNotFound, gin.H{"error": "Not found"})
 			return
 		}
-
 		relPath := strings.TrimPrefix(c.Request.URL.Path, "/")
 		if relPath != "" && !strings.Contains(relPath, "..") {
 			candidate := filepath.Join("./public", relPath)
@@ -83,13 +80,10 @@ func main() {
 				return
 			}
 		}
-
 		c.File("./public/index.html")
 	})
 
-	r.GET("/health", func(c *gin.Context) {
-		c.JSON(http.StatusOK, gin.H{"status": "ok"})
-	})
+	r.GET("/health", func(c *gin.Context) { c.JSON(http.StatusOK, gin.H{"status": "ok"}) })
 
 	authController := controllers.NewAuthController(cfg)
 	productController := controllers.NewProductController()
@@ -107,6 +101,7 @@ func main() {
 		{
 			products.GET("", productController.GetProducts)
 			products.GET("/:id", productController.GetProduct)
+			products.GET("/:id/reviews", productController.GetProductReviews)
 		}
 
 		authenticated := api.Group("")
@@ -119,10 +114,11 @@ func main() {
 			authenticatedProducts := authenticated.Group("/products")
 			{
 				authenticatedProducts.GET("/mine", middleware.RBACMiddleware(models.RoleVENDEDOR, models.RoleADMIN), productController.GetMyProducts)
-				authenticatedProducts.POST("", productController.CreateProduct)
+				authenticatedProducts.POST("", middleware.RBACMiddleware(models.RoleVENDEDOR, models.RoleADMIN), productController.CreateProduct)
 				authenticatedProducts.PUT("/:id", productController.UpdateProduct)
 				authenticatedProducts.DELETE("/:id", productController.DeleteProduct)
-				authenticatedProducts.POST("/upload", productController.UploadImage)
+				authenticatedProducts.POST("/upload", middleware.RBACMiddleware(models.RoleVENDEDOR, models.RoleADMIN), productController.UploadImage)
+				authenticatedProducts.POST("/:id/reviews", productController.CreateReview)
 			}
 
 			ventas := authenticated.Group("/ventas")
@@ -131,11 +127,25 @@ func main() {
 				ventas.POST("", ventasController.CreateVenta)
 			}
 
+			orders := authenticated.Group("/orders")
+			{
+				orders.GET("", ventasController.GetOrders)
+				orders.POST("", ventasController.CreateOrder)
+				orders.GET("/:id", ventasController.GetOrderByID)
+			}
+
 			chat := authenticated.Group("/chat")
 			{
-				chat.GET("", chatController.GetMessages)
-				chat.POST("", middleware.RBACMiddleware(models.RoleCLIENTE, models.RoleVENDEDOR), chatController.SendMessage)
-				chat.PUT("/:id/reply", middleware.RBACMiddleware(models.RoleADMIN), chatController.ReplyMessage)
+				chat.GET("", chatController.GetMessages)                                                                      // legacy
+				chat.POST("", middleware.RBACMiddleware(models.RoleCLIENTE, models.RoleVENDEDOR), chatController.SendMessage) // legacy
+				chat.PUT("/:id/reply", middleware.RBACMiddleware(models.RoleADMIN), chatController.ReplyMessage)              // legacy
+
+				chat.GET("/conversations", chatController.GetConversations)
+				chat.POST("/conversations", middleware.RBACMiddleware(models.RoleCLIENTE, models.RoleVENDEDOR), chatController.CreateConversation)
+				chat.GET("/conversations/:id/messages", chatController.GetConversationMessages)
+				chat.POST("/conversations/:id/messages", chatController.SendConversationMessage)
+				chat.PUT("/conversations/:id/read", chatController.MarkConversationRead)
+				chat.GET("/unread-count", chatController.UnreadCount)
 			}
 
 			admin := authenticated.Group("/admin")
@@ -143,15 +153,14 @@ func main() {
 			{
 				admin.GET("/ventas", ventasController.GetVentas)
 				admin.GET("/users", authController.GetUsers)
+				admin.GET("/orders", ventasController.GetOrders)
+				admin.PATCH("/orders/:id/status", ventasController.UpdateOrderStatus)
+				admin.DELETE("/reviews/:id", productController.DeleteReview)
 			}
 		}
 	}
 
-	srv := &http.Server{
-		Addr:    cfg.GetServerAddress(),
-		Handler: r,
-	}
-
+	srv := &http.Server{Addr: cfg.GetServerAddress(), Handler: r}
 	go func() {
 		log.Printf("Server starting on %s", cfg.GetServerAddress())
 		if err := srv.ListenAndServe(); err != nil && err != http.ErrServerClosed {
@@ -162,13 +171,11 @@ func main() {
 	quit := make(chan os.Signal, 1)
 	signal.Notify(quit, syscall.SIGINT, syscall.SIGTERM)
 	<-quit
-
 	log.Println("Shutting down server...")
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	if err := srv.Shutdown(ctx); err != nil {
 		log.Fatalf("Server forced to shutdown: %v", err)
 	}
-
 	log.Println("Server exited")
 }

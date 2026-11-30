@@ -14,11 +14,30 @@ const (
 	RoleCLIENTE  Role = "CLIENTE"
 )
 
+type OrderStatus string
+
+const (
+	OrderStatusPending   OrderStatus = "PENDIENTE"
+	OrderStatusPaid      OrderStatus = "PAGADO"
+	OrderStatusShipped   OrderStatus = "ENVIADO"
+	OrderStatusDelivered OrderStatus = "ENTREGADO"
+	OrderStatusCancelled OrderStatus = "CANCELADO"
+)
+
+type ConversationStatus string
+
+const (
+	ConversationStatusOpen     ConversationStatus = "ABIERTO"
+	ConversationStatusPending  ConversationStatus = "PENDIENTE"
+	ConversationStatusResolved ConversationStatus = "RESUELTO"
+)
+
 type User struct {
 	ID         primitive.ObjectID `bson:"_id,omitempty" json:"id"`
 	Email      string             `bson:"email" json:"email"`
 	Name       string             `bson:"name" json:"name"`
 	PictureURL string             `bson:"picture_url" json:"picture_url"`
+	Ubicacion  string             `bson:"ubicacion,omitempty" json:"ubicacion"`
 	Role       Role               `bson:"role" json:"role"`
 	GoogleID   string             `bson:"google_id" json:"google_id"`
 	CreatedAt  time.Time          `bson:"created_at" json:"created_at"`
@@ -26,32 +45,49 @@ type User struct {
 }
 
 type Product struct {
-	ID          primitive.ObjectID `bson:"_id,omitempty" json:"id"`
-	Nombre      string             `bson:"nombre" json:"nombre"`
-	Descripcion string             `bson:"descripcion" json:"descripcion"`
-	Precio      float64            `bson:"precio" json:"precio"`
-	Stock       int                `bson:"stock" json:"stock"`
-	Categoria   string             `bson:"categoria" json:"categoria"`
-	ImagenURL   string             `bson:"imagen_url" json:"imagen_url"`
-	Imagenes    []string           `bson:"imagenes" json:"imagenes"`
-	VendedorID  primitive.ObjectID `bson:"vendedor_id" json:"vendedor_id"`
-	CreatedAt   time.Time          `bson:"created_at" json:"created_at"`
-	UpdatedAt   time.Time          `bson:"updated_at" json:"updated_at"`
+	ID             primitive.ObjectID `bson:"_id,omitempty" json:"id"`
+	Nombre         string             `bson:"nombre" json:"nombre"`
+	Descripcion    string             `bson:"descripcion" json:"descripcion"`
+	Precio         float64            `bson:"precio" json:"precio"`
+	PrecioOriginal float64            `bson:"precio_original,omitempty" json:"precio_original"`
+	Stock          int                `bson:"stock" json:"stock"`
+	Categoria      string             `bson:"categoria" json:"categoria"`
+	ImagenURL      string             `bson:"imagen_url" json:"imagen_url"`
+	Imagenes       []string           `bson:"imagenes" json:"imagenes"`
+	VendedorID     primitive.ObjectID `bson:"vendedor_id" json:"vendedor_id"`
+	Activo         bool               `bson:"activo" json:"activo"`
+	CreatedAt      time.Time          `bson:"created_at" json:"created_at"`
+	UpdatedAt      time.Time          `bson:"updated_at" json:"updated_at"`
 }
 
-type ChatMessage struct {
-	ID         primitive.ObjectID `bson:"_id,omitempty" json:"id"`
-	SenderID   primitive.ObjectID `bson:"sender_id" json:"sender_id"`
-	SenderName string             `bson:"sender_name" json:"sender_name"`
-	SenderRole Role               `bson:"sender_role" json:"sender_role"`
-	Text       string             `bson:"text" json:"text"`
-	Reply      string             `bson:"reply,omitempty" json:"reply,omitempty"`
-	RepliedAt  *time.Time         `bson:"replied_at,omitempty" json:"replied_at,omitempty"`
-	CreatedAt  time.Time          `bson:"created_at" json:"created_at"`
+type OrderItem struct {
+	ProductoID     primitive.ObjectID `bson:"producto_id" json:"producto_id"`
+	ProductoNombre string             `bson:"producto_nombre" json:"producto_nombre"`
+	Cantidad       int                `bson:"cantidad" json:"cantidad"`
+	PrecioUnitario float64            `bson:"precio_unitario" json:"precio_unitario"`
+	Subtotal       float64            `bson:"subtotal" json:"subtotal"`
+	VendedorID     primitive.ObjectID `bson:"vendedor_id" json:"vendedor_id"`
+	ImagenURL      string             `bson:"imagen_url,omitempty" json:"imagen_url,omitempty"`
+}
+
+type Order struct {
+	ID              primitive.ObjectID `bson:"_id,omitempty" json:"id"`
+	OrderNumber     string             `bson:"order_number" json:"order_number"`
+	CompradorID     primitive.ObjectID `bson:"comprador_id" json:"comprador_id"`
+	Items           []OrderItem        `bson:"items" json:"items"`
+	Total           float64            `bson:"total" json:"total"`
+	Status          OrderStatus        `bson:"status" json:"status"`
+	PaymentMethod   string             `bson:"payment_method,omitempty" json:"payment_method,omitempty"`
+	ShippingAddress string             `bson:"shipping_address,omitempty" json:"shipping_address,omitempty"`
+	Notes           string             `bson:"notes,omitempty" json:"notes,omitempty"`
+	CreatedAt       time.Time          `bson:"created_at" json:"created_at"`
+	UpdatedAt       time.Time          `bson:"updated_at" json:"updated_at"`
 }
 
 type Venta struct {
 	ID             primitive.ObjectID `bson:"_id,omitempty" json:"id"`
+	OrderID        primitive.ObjectID `bson:"order_id,omitempty" json:"order_id,omitempty"`
+	OrderNumber    string             `bson:"order_number,omitempty" json:"order_number,omitempty"`
 	ProductoID     primitive.ObjectID `bson:"producto_id" json:"producto_id"`
 	ProductoNombre string             `bson:"producto_nombre" json:"producto_nombre"`
 	Cantidad       int                `bson:"cantidad" json:"cantidad"`
@@ -59,5 +95,60 @@ type Venta struct {
 	Total          float64            `bson:"total" json:"total"`
 	CompradorID    primitive.ObjectID `bson:"comprador_id" json:"comprador_id"`
 	VendedorID     primitive.ObjectID `bson:"vendedor_id" json:"vendedor_id"`
+	Status         OrderStatus        `bson:"status,omitempty" json:"status,omitempty"`
 	Fecha          time.Time          `bson:"fecha" json:"fecha"`
+}
+
+type Conversation struct {
+	ID             primitive.ObjectID `bson:"_id,omitempty" json:"id"`
+	CustomerID     primitive.ObjectID `bson:"customer_id" json:"customer_id"`
+	CustomerName   string             `bson:"customer_name" json:"customer_name"`
+	CustomerRole   Role               `bson:"customer_role" json:"customer_role"`
+	Subject        string             `bson:"subject,omitempty" json:"subject,omitempty"`
+	Status         ConversationStatus `bson:"status" json:"status"`
+	LastMessage    string             `bson:"last_message,omitempty" json:"last_message,omitempty"`
+	LastSenderRole Role               `bson:"last_sender_role,omitempty" json:"last_sender_role,omitempty"`
+	LastMessageAt  time.Time          `bson:"last_message_at" json:"last_message_at"`
+	UnreadByAdmin  int                `bson:"unread_by_admin" json:"unread_by_admin"`
+	UnreadByUser   int                `bson:"unread_by_user" json:"unread_by_user"`
+	CreatedAt      time.Time          `bson:"created_at" json:"created_at"`
+	UpdatedAt      time.Time          `bson:"updated_at" json:"updated_at"`
+}
+
+type ChatMessage struct {
+	ID             primitive.ObjectID `bson:"_id,omitempty" json:"id"`
+	ConversationID primitive.ObjectID `bson:"conversation_id,omitempty" json:"conversation_id,omitempty"`
+	SenderID       primitive.ObjectID `bson:"sender_id" json:"sender_id"`
+	SenderName     string             `bson:"sender_name" json:"sender_name"`
+	SenderRole     Role               `bson:"sender_role" json:"sender_role"`
+	Text           string             `bson:"text" json:"text"`
+	CreatedAt      time.Time          `bson:"created_at" json:"created_at"`
+	// Legacy fields kept for backward compatibility with old documents
+	Reply     string     `bson:"reply,omitempty" json:"reply,omitempty"`
+	RepliedAt *time.Time `bson:"replied_at,omitempty" json:"replied_at,omitempty"`
+}
+
+type Review struct {
+	ID        primitive.ObjectID `bson:"_id,omitempty" json:"id"`
+	ProductID primitive.ObjectID `bson:"product_id" json:"product_id"`
+	UserID    primitive.ObjectID `bson:"user_id" json:"user_id"`
+	UserName  string             `bson:"user_name" json:"user_name"`
+	Rating    int                `bson:"rating" json:"rating"`
+	Comment   string             `bson:"comment" json:"comment"`
+	CreatedAt time.Time          `bson:"created_at" json:"created_at"`
+	UpdatedAt time.Time          `bson:"updated_at" json:"updated_at"`
+}
+
+type SellerInfo struct {
+	ID         primitive.ObjectID `bson:"_id" json:"id"`
+	Name       string             `bson:"name" json:"name"`
+	PictureURL string             `bson:"picture_url" json:"picture_url"`
+}
+
+type PaginatedResponse struct {
+	Items      interface{} `json:"items"`
+	Total      int64       `json:"total"`
+	Page       int64       `json:"page"`
+	Limit      int64       `json:"limit"`
+	TotalPages int64       `json:"total_pages"`
 }

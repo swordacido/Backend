@@ -1,42 +1,64 @@
 # Backend Huasteca
 
-API de la tienda de artesanías Huasteca. Atiende la interfaz web, valida sesiones, administra el catálogo, registra compras, guarda mensajes de soporte y sirve las imágenes publicadas.
+API de la tienda Huasteca. Atiende la interfaz web, valida sesiones, administra el catálogo, registra compras, guarda mensajes de soporte y sirve las imágenes publicadas.
 
 ## Qué contiene
 
-- **Sesiones**: verificación de identidad mediante tokens y control de acceso por rol.
-- **Productos**: alta, consulta, edición y baja de artículos, con categoría, precio, existencias e imágenes.
-- **Ventas**: creación de pedidos y consulta del historial según permisos.
-- **Soporte**: mensajes de clientes y vendedores con respuestas de administración.
-- **Perfiles**: lectura y actualización de datos personales e imagen de avatar.
+- **Sesiones**: autenticación con Google y tokens JWT; control de acceso por rol (cliente, vendedor y administrador).
+- **Perfiles**: lectura y actualización de datos personales, imagen de perfil y ubicación de entrega.
+- **Productos**: alta, consulta, edición y baja de artículos con categoría, precio, existencias e imágenes.
+- **Ofertas**: campo `precio_original` para mostrar precio anterior y porcentaje de descuento en la interfaz.
+- **Detalle de producto**: información del vendedor y opiniones con calificación; el administrador puede borrar opiniones.
+- **Categorías**: artesanías, ropa, electrodomésticos y ofertas, entre otras.
+- **Ventas y pedidos**: creación de pedidos, historial según permisos y actualización de estado por administración.
+- **Soporte**: conversaciones, mensajes, contador de no leídos y respuestas de administración.
 - **Archivos**: recepción, almacenamiento y entrega de imágenes subidas.
-- **Salud**: verificación simple de que el servicio está activo.
+- **Salud**: verificación simple en `GET /health`.
+
+## Endpoints principales
+
+- `GET /api/v1/products`: catálogo con búsqueda, categoría y límite.
+- `GET /api/v1/products/:id`: detalle del producto, vendedor incluido.
+- `GET|POST /api/v1/products/:id/reviews`: lectura y creación de opiniones.
+- `GET|PUT /api/v1/me` y `POST /api/v1/me/upload`: perfil, ubicación y avatar.
+- `GET|POST /api/v1/products/mine`, `POST /api/v1/products`, `PUT|DELETE /api/v1/products/:id`: administración de catálogo.
+- `GET|POST /api/v1/ventas` y `GET|POST /api/v1/orders`: compras y pedidos.
+- `GET|POST /api/v1/chat/conversations` y `GET|POST /api/v1/chat/conversations/:id/messages`: soporte.
+- `GET /api/v1/admin/users`, `GET|PATCH /api/v1/admin/orders`, `DELETE /api/v1/admin/reviews/:id`: herramientas de administrador.
 
 ## Qué se puede hacer
 
-- **Cliente**: consultar productos, comprar y enviar mensajes de soporte.
-- **Vendedor**: administrar sus propios productos, ver sus ventas y escribir al soporte.
-- **Administrador**: administrar todo el catálogo, consultar todas las ventas y usuarios, y responder mensajes pendientes.
-- **Sin sesión**: explorar el catálogo y ver el estado del servicio.
+- **Cliente**: consultar productos y opiniones, comprar y enviar mensajes de soporte.
+- **Vendedor**: administrar sus propios productos, ver sus ventas y atender soporte.
+- **Administrador**: administrar todo el catálogo, pedidos, usuarios y opiniones, y responder mensajes pendientes.
+- **Sin sesión**: explorar el catálogo, ver opiniones y consultar el estado del servicio.
+
+Los favoritos se guardan en el navegador del usuario; el backend no almacena esa preferencia.
 
 ## Datos que maneja
 
-- **Usuarios**: identificador, nombre, correo, rol, imagen de perfil y fechas.
-- **Productos**: nombre, descripción, precio, categoría, existencias e imágenes.
-- **Ventas**: producto, cantidad, total, comprador, vendedor y fecha.
-- **Mensajes**: remitente, rol, texto, fecha y respuesta cuando existe.
+- **Usuarios**: identificador, nombre, correo, rol, imagen de perfil, ubicación y fechas.
+- **Productos**: nombre, descripción, precio, precio original, categoría, existencias, vendedor e imágenes.
+- **Opiniones**: producto, autor, calificación, comentario y fecha.
+- **Ventas y pedidos**: productos, cantidades, totales, comprador, vendedor, entrega y estado.
+- **Mensajes**: conversación, remitente, texto, fecha, lectura y respuesta cuando existe.
 - **Imágenes**: archivos cargados por los usuarios.
 
-No guarda credenciales de acceso ni datos de pago.
+No guarda contraseñas ni datos de pago.
 
 ## Ejecutar y verificar
 
 ```bash
 go build ./...
 go vet ./...
+go test ./...
 go run ./cmd/server
 ```
 
-La verificación de servicio responde en `GET /health`.
+La verificación de servicio responde en `GET /health`. La configuración local se toma de `.env`, que no se versiona.
 
-tiren paro son las 2 de la mañana y sigo aqui
+## Despliegue
+
+`render.yaml` describe el servicio web de Render: compila con `go build -o huasteca-server-prod ./cmd/server`, usa `healthCheckPath: /health` y recibe `MONGO_URI`, `JWT_SECRET`, `GOOGLE_CLIENT_ID`, `PORT`, `CORS_ORIGINS` y `GIN_MODE` como variables de entorno.
+
+El frontend permite el origen `https://huasteca-angular.vercel.app` mediante `CORS_ORIGINS`.

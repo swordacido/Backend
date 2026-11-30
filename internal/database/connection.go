@@ -42,19 +42,71 @@ func GetCollection(name string) *mongo.Collection {
 }
 
 func CreateIndexes() error {
-	ctx := context.Background()
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
 
-	usersCollection := GetCollection("users")
-	indexModel := mongo.IndexModel{
+	if _, err := GetCollection("users").Indexes().CreateOne(ctx, mongo.IndexModel{
 		Keys:    bson.D{{Key: "email", Value: 1}},
 		Options: options.Index().SetUnique(true),
-	}
-	_, err := usersCollection.Indexes().CreateOne(ctx, indexModel)
-	if err != nil {
-		return fmt.Errorf("failed to create email index: %w", err)
+	}); err != nil {
+		return fmt.Errorf("failed to create users email index: %w", err)
 	}
 
-	log.Println("Indexes created successfully")
+	productIndexes := []mongo.IndexModel{
+		{Keys: bson.D{{Key: "created_at", Value: -1}}},
+		{Keys: bson.D{{Key: "vendedor_id", Value: 1}, {Key: "created_at", Value: -1}}},
+		{Keys: bson.D{{Key: "categoria", Value: 1}}},
+		{Keys: bson.D{{Key: "activo", Value: 1}}},
+	}
+	if _, err := GetCollection("products").Indexes().CreateMany(ctx, productIndexes); err != nil {
+		log.Printf("Warning: failed to create product indexes: %v", err)
+	}
+
+	reviewIndexes := []mongo.IndexModel{
+		{Keys: bson.D{{Key: "product_id", Value: 1}, {Key: "created_at", Value: -1}}},
+		{Keys: bson.D{{Key: "product_id", Value: 1}, {Key: "user_id", Value: 1}}, Options: options.Index().SetUnique(true)},
+	}
+	if _, err := GetCollection("reviews").Indexes().CreateMany(ctx, reviewIndexes); err != nil {
+		log.Printf("Warning: failed to create review indexes: %v", err)
+	}
+
+	orderIndexes := []mongo.IndexModel{
+		{Keys: bson.D{{Key: "created_at", Value: -1}}},
+		{Keys: bson.D{{Key: "comprador_id", Value: 1}, {Key: "created_at", Value: -1}}},
+		{Keys: bson.D{{Key: "order_number", Value: 1}}, Options: options.Index().SetUnique(true)},
+	}
+	if _, err := GetCollection("orders").Indexes().CreateMany(ctx, orderIndexes); err != nil {
+		log.Printf("Warning: failed to create order indexes: %v", err)
+	}
+
+	ventaIndexes := []mongo.IndexModel{
+		{Keys: bson.D{{Key: "fecha", Value: -1}}},
+		{Keys: bson.D{{Key: "comprador_id", Value: 1}, {Key: "fecha", Value: -1}}},
+		{Keys: bson.D{{Key: "vendedor_id", Value: 1}, {Key: "fecha", Value: -1}}},
+		{Keys: bson.D{{Key: "order_id", Value: 1}}},
+	}
+	if _, err := GetCollection("ventas").Indexes().CreateMany(ctx, ventaIndexes); err != nil {
+		log.Printf("Warning: failed to create venta indexes: %v", err)
+	}
+
+	convIndexes := []mongo.IndexModel{
+		{Keys: bson.D{{Key: "last_message_at", Value: -1}}},
+		{Keys: bson.D{{Key: "customer_id", Value: 1}, {Key: "last_message_at", Value: -1}}},
+		{Keys: bson.D{{Key: "status", Value: 1}}},
+	}
+	if _, err := GetCollection("conversations").Indexes().CreateMany(ctx, convIndexes); err != nil {
+		log.Printf("Warning: failed to create conversation indexes: %v", err)
+	}
+
+	msgIndexes := []mongo.IndexModel{
+		{Keys: bson.D{{Key: "conversation_id", Value: 1}, {Key: "created_at", Value: 1}}},
+		{Keys: bson.D{{Key: "sender_id", Value: 1}, {Key: "created_at", Value: -1}}},
+	}
+	if _, err := GetCollection("chat").Indexes().CreateMany(ctx, msgIndexes); err != nil {
+		log.Printf("Warning: failed to create chat indexes: %v", err)
+	}
+
+	log.Println("Indexes created/verified")
 	return nil
 }
 

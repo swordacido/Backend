@@ -1,6 +1,7 @@
 package controllers
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -36,7 +37,6 @@ type GoogleAuthRequest struct {
 }
 
 func validateGoogleAccessToken(accessToken string, clientID string) (map[string]interface{}, error) {
-	// Use Google's tokeninfo endpoint to validate the access token
 	url := "https://oauth2.googleapis.com/tokeninfo?access_token=" + accessToken
 	resp, err := http.Get(url)
 	if err != nil {
@@ -77,24 +77,23 @@ func (ac *AuthController) GoogleAuth(c *gin.Context) {
 
 	email, _ := payload["email"].(string)
 	name, _ := payload["name"].(string)
-	pictureURL := ""
-	if pic, ok := payload["picture"].(string); ok {
-		pictureURL = pic
-	}
+	pictureURL, _ := payload["picture"].(string)
 	sub, _ := payload["sub"].(string)
 
+	ctx, cancel := context.WithTimeout(c.Request.Context(), 10*time.Second)
+	defer cancel()
 	usersCollection := database.GetCollection("users")
 
 	var existingUser models.User
-	err = usersCollection.FindOne(c.Request.Context(), bson.M{"email": email}).Decode(&existingUser)
-
+	err = usersCollection.FindOne(ctx, bson.M{"email": email}).Decode(&existingUser)
 	if err == nil {
-		log.Printf("[LOGIN] User logged in: email=%s, role=%s", email, existingUser.Role)
+		log.Printf("[LOGIN] email=%s role=%s", email, existingUser.Role)
 		token, err := generateJWT(existingUser.ID.Hex(), string(existingUser.Role), ac.cfg.GetJWTKey())
 		if err != nil {
 			c.JSON(http.StatusInternalServerError, gin.H{"error": "Failed to generate token"})
 			return
 		}
+		existingUser.PictureURL = absoluteURL(c, existingUser.PictureURL)
 		c.JSON(http.StatusOK, gin.H{"token": token, "user": existingUser})
 		return
 	}
@@ -104,6 +103,7 @@ func (ac *AuthController) GoogleAuth(c *gin.Context) {
 		return
 	}
 
+	now := time.Now()
 	newUser := models.User{
 		ID:         primitive.NewObjectID(),
 		Email:      email,
@@ -111,24 +111,21 @@ func (ac *AuthController) GoogleAuth(c *gin.Context) {
 		PictureURL: pictureURL,
 		Role:       models.RoleCLIENTE,
 		GoogleID:   sub,
-		CreatedAt:  time.Now(),
-		UpdatedAt:  time.Now(),
+		CreatedAt:  now,
+		UpdatedAt:  now,
 	}
 
-	_, err = usersCollection.InsertOne(c.Request.Context(), newUser)
-	if err != nil {
-		log.Printf("[ERROR] Failed to create user: email=%s, error=%v", email, err)
+	if _, err = usersCollection.InsertOne(ctx, newUser); err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "Failed to create user"})
 		return
 	}
-	log.Printf("[REGISTER] New user registered: email=%s, role=CLIENTE (default), google_id=%s", email, sub)
 
 	token, err := generateJWT(newUser.ID.Hex(), string(newUser.Role), ac.cfg.GetJWTKey())
 	if err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "Failed to generate token"})
 		return
 	}
-
+	newUser.PictureURL = absoluteURL(c, newUser.PictureURL)
 	c.JSON(http.StatusOK, gin.H{"token": token, "user": newUser})
 }
 
@@ -141,7 +138,6 @@ func generateJWT(userID string, role string, jwtKey []byte) (string, error) {
 			IssuedAt:  jwt.NewNumericDate(time.Now()),
 		},
 	}
-
 	token := jwt.NewWithClaims(jwt.SigningMethodHS256, claims)
 	return token.SignedString(jwtKey)
 }
@@ -152,16 +148,14 @@ func (ac *AuthController) GetCurrentUser(c *gin.Context) {
 		c.JSON(http.StatusUnauthorized, gin.H{"error": "User not authenticated"})
 		return
 	}
-
-	usersCollection := database.GetCollection("users")
+	ctx, cancel := context.WithTimeout(c.Request.Context(), 10*time.Second)
+	defer cancel()
 
 	var user models.User
-	err := usersCollection.FindOne(c.Request.Context(), bson.M{"_id": userID}).Decode(&user)
-	if err != nil {
+	if err := database.GetCollection("users").FindOne(ctx, bson.M{"_id": userID}).Decode(&user); err != nil {
 		c.JSON(http.StatusNotFound, gin.H{"error": "User not found"})
 		return
 	}
-
 	user.PictureURL = absoluteURL(c, user.PictureURL)
 	c.JSON(http.StatusOK, gin.H{"user": user})
 }
@@ -176,56 +170,67 @@ func (ac *AuthController) UpdateProfile(c *gin.Context) {
 	var req struct {
 		Name       string `json:"name"`
 		PictureURL string `json:"picture_url"`
+		Ubicacion  string `json:"ubicacion"`
 	}
-
 	if err := c.ShouldBindJSON(&req); err != nil {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "Invalid request"})
 		return
 	}
 
-	usersCollection := database.GetCollection("users")
-
-	update := bson.M{
-		"$set": bson.M{
-			"name":        req.Name,
-			"picture_url": req.PictureURL,
-			"updated_at":  time.Now(),
-		},
+	updateFields := bson.M{"updated_at": time.Now()}
+	if req.Name != "" {
+		updateFields["name"] = req.Name
 	}
+	if req.PictureURL != "" {
+		updateFields["picture_url"] = relativeURL(c, req.PictureURL)
+	}
+	updateFields["ubicacion"] = sanitizeString(req.Ubicacion)
 
-	_, err := usersCollection.UpdateOne(c.Request.Context(), bson.M{"_id": userID}, update)
-	if err != nil {
+	ctx, cancel := context.WithTimeout(c.Request.Context(), 10*time.Second)
+	defer cancel()
+	usersCollection := database.GetCollection("users")
+	if _, err := usersCollection.UpdateOne(ctx, bson.M{"_id": userID}, bson.M{"$set": updateFields}); err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "Failed to update profile"})
 		return
 	}
 
 	var updatedUser models.User
-	if err := usersCollection.FindOne(c.Request.Context(), bson.M{"_id": userID}).Decode(&updatedUser); err != nil {
+	if err := usersCollection.FindOne(ctx, bson.M{"_id": userID}).Decode(&updatedUser); err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "Failed to load updated profile"})
 		return
 	}
-
 	updatedUser.PictureURL = absoluteURL(c, updatedUser.PictureURL)
 	c.JSON(http.StatusOK, gin.H{"user": updatedUser})
 }
 
 func (ac *AuthController) GetUsers(c *gin.Context) {
-	usersCollection := database.GetCollection("users")
+	page, limit := paginationParams(c, 20, 100)
+	ctx, cancel := context.WithTimeout(c.Request.Context(), 10*time.Second)
+	defer cancel()
 
-	cursor, err := usersCollection.Find(c.Request.Context(), bson.M{})
+	usersCollection := database.GetCollection("users")
+	total, err := usersCollection.CountDocuments(ctx, bson.M{})
 	if err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "Failed to fetch users"})
 		return
 	}
-	defer cursor.Close(c.Request.Context())
+	cursor, err := usersCollection.Find(ctx, bson.M{}, findOptions(page, limit, bson.D{{Key: "created_at", Value: -1}}))
+	if err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "Failed to fetch users"})
+		return
+	}
+	defer cursor.Close(ctx)
 
 	users := []models.User{}
-	if err := cursor.All(c.Request.Context(), &users); err != nil {
+	if err := cursor.All(ctx, &users); err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "Failed to decode users"})
 		return
 	}
+	for i := range users {
+		users[i].PictureURL = absoluteURL(c, users[i].PictureURL)
+	}
 
-	c.JSON(http.StatusOK, gin.H{"users": users})
+	c.JSON(http.StatusOK, gin.H{"users": users, "items": users, "total": total, "page": page, "limit": limit, "total_pages": totalPages(total, limit)})
 }
 
 func (ac *AuthController) UploadProfileImage(c *gin.Context) {
@@ -255,49 +260,35 @@ func (ac *AuthController) UploadProfileImage(c *gin.Context) {
 
 	ext := filepath.Ext(header.Filename)
 	filename := fmt.Sprintf("profile_%d_%s%s", time.Now().Unix(), userID.(primitive.ObjectID).Hex(), ext)
-	uploadPath := filepath.Join("./public/uploads", filename)
-
 	if err := os.MkdirAll("./public/uploads", 0755); err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "Failed to create upload directory"})
 		return
 	}
 
-	out, err := os.Create(uploadPath)
+	out, err := os.Create(filepath.Join("./public/uploads", filename))
 	if err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "Failed to create file"})
 		return
 	}
-	defer out.Close()
-
 	if _, err := io.Copy(out, file); err != nil {
+		out.Close()
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "Failed to save file"})
 		return
 	}
+	out.Close()
 
-	if _, err := file.Seek(0, io.SeekStart); err != nil {
-		c.JSON(http.StatusInternalServerError, gin.H{"error": "Failed to read file"})
-		return
-	}
-	if err := saveUpload(c.Request.Context(), filename, file, contentType); err != nil {
-		c.JSON(http.StatusInternalServerError, gin.H{"error": "Failed to save file"})
-		return
+	if _, err := file.Seek(0, io.SeekStart); err == nil {
+		_ = saveUpload(c.Request.Context(), filename, file, contentType)
 	}
 
-	relativePath := fmt.Sprintf("/uploads/%s", filename)
-
-	usersCollection := database.GetCollection("users")
-	update := bson.M{
-		"$set": bson.M{
-			"picture_url": relativePath,
-			"updated_at":  time.Now(),
-		},
-	}
-
-	_, err = usersCollection.UpdateOne(c.Request.Context(), bson.M{"_id": userID}, update)
+	relativePath := "/uploads/" + filename
+	ctx, cancel := context.WithTimeout(c.Request.Context(), 10*time.Second)
+	defer cancel()
+	_, err = database.GetCollection("users").UpdateOne(ctx, bson.M{"_id": userID}, bson.M{"$set": bson.M{"picture_url": relativePath, "updated_at": time.Now()}})
 	if err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "Failed to update profile picture"})
 		return
 	}
 
-	c.JSON(http.StatusOK, gin.H{"url": relativePath, "message": "Profile picture updated"})
+	c.JSON(http.StatusOK, gin.H{"url": absoluteURL(c, relativePath), "message": "Profile picture updated"})
 }

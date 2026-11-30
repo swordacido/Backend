@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"io"
+	"math"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -13,6 +14,8 @@ import (
 	"github.com/gin-gonic/gin"
 	"go.mongodb.org/mongo-driver/bson"
 	"go.mongodb.org/mongo-driver/bson/primitive"
+	"go.mongodb.org/mongo-driver/mongo"
+	"go.mongodb.org/mongo-driver/mongo/options"
 
 	"huasteca-backend/internal/database"
 	"huasteca-backend/internal/models"
@@ -62,13 +65,64 @@ func displayProduct(c *gin.Context, product *models.Product) {
 	}
 }
 
+func normalizeImages(c *gin.Context, imagenURL string, imagenes []string) (string, []string) {
+	clean := make([]string, 0, len(imagenes))
+	seen := map[string]bool{}
+	for _, img := range imagenes {
+		img = strings.TrimSpace(relativeURL(c, img))
+		if img == "" || seen[img] {
+			continue
+		}
+		seen[img] = true
+		clean = append(clean, img)
+	}
+	imagenURL = strings.TrimSpace(relativeURL(c, imagenURL))
+	if len(clean) == 0 && imagenURL != "" {
+		clean = []string{imagenURL}
+	}
+	if imagenURL == "" && len(clean) > 0 {
+		imagenURL = clean[0]
+	}
+	return imagenURL, clean
+}
+
 func (pc *ProductController) GetProducts(c *gin.Context) {
-	productsCollection := database.GetCollection("products")
+	page, limit := paginationParams(c, 12, 60)
+	search := strings.TrimSpace(c.Query("search"))
+	categoria := strings.TrimSpace(c.Query("categoria"))
+
+	filter := bson.M{}
+	activeFilter := bson.M{"$or": bson.A{
+		bson.M{"activo": true},
+		bson.M{"activo": bson.M{"$exists": false}},
+	}}
+	and := []bson.M{activeFilter}
+	if search != "" {
+		and = append(and, bson.M{"$or": bson.A{
+			bson.M{"nombre": bson.M{"$regex": search, "$options": "i"}},
+			bson.M{"descripcion": bson.M{"$regex": search, "$options": "i"}},
+			bson.M{"categoria": bson.M{"$regex": search, "$options": "i"}},
+		}})
+	}
+	if categoria != "" {
+		and = append(and, bson.M{"categoria": bson.M{"$regex": "^" + regexpQuote(categoria) + "$", "$options": "i"}})
+	}
+	if len(and) > 0 {
+		filter["$and"] = and
+	}
 
 	ctx, cancel := context.WithTimeout(c.Request.Context(), 10*time.Second)
 	defer cancel()
 
-	cursor, err := productsCollection.Find(ctx, bson.M{})
+	col := database.GetCollection("products")
+	total, err := col.CountDocuments(ctx, filter)
+	if err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "Failed to fetch products"})
+		return
+	}
+
+	opts := findOptions(page, limit, bson.D{{Key: "created_at", Value: -1}})
+	cursor, err := col.Find(ctx, filter, opts)
 	if err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "Failed to fetch products"})
 		return
@@ -80,12 +134,23 @@ func (pc *ProductController) GetProducts(c *gin.Context) {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "Failed to decode products"})
 		return
 	}
-
 	for i := range products {
 		displayProduct(c, &products[i])
 	}
 
-	c.JSON(http.StatusOK, gin.H{"products": products})
+	c.JSON(http.StatusOK, gin.H{
+		"products":    products,
+		"items":       products,
+		"total":       total,
+		"page":        page,
+		"limit":       limit,
+		"total_pages": totalPages(total, limit),
+	})
+}
+
+func regexpQuote(s string) string {
+	replacer := strings.NewReplacer(`\`, `\\`, `.`, `\.`, `+`, `\+`, `*`, `\*`, `?`, `\?`, `(`, `\(`, `)`, `\)`, `[`, `\[`, `]`, `\]`, `{`, `\{`, `}`, `\}`, `^`, `\^`, `$`, `\$`, `|`, `\|`)
+	return replacer.Replace(s)
 }
 
 func (pc *ProductController) GetMyProducts(c *gin.Context) {
@@ -94,18 +159,25 @@ func (pc *ProductController) GetMyProducts(c *gin.Context) {
 		c.JSON(http.StatusUnauthorized, gin.H{"error": "User not authenticated"})
 		return
 	}
-
 	vendorID, ok := userID.(primitive.ObjectID)
 	if !ok {
 		c.JSON(http.StatusUnauthorized, gin.H{"error": "Invalid user"})
 		return
 	}
+	page, limit := paginationParams(c, 20, 100)
 
 	ctx, cancel := context.WithTimeout(c.Request.Context(), 10*time.Second)
 	defer cancel()
 
-	productsCollection := database.GetCollection("products")
-	cursor, err := productsCollection.Find(ctx, bson.M{"vendedor_id": vendorID})
+	filter := bson.M{"vendedor_id": vendorID}
+	col := database.GetCollection("products")
+	total, err := col.CountDocuments(ctx, filter)
+	if err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "Failed to fetch products"})
+		return
+	}
+
+	cursor, err := col.Find(ctx, filter, findOptions(page, limit, bson.D{{Key: "created_at", Value: -1}}))
 	if err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "Failed to fetch products"})
 		return
@@ -117,34 +189,57 @@ func (pc *ProductController) GetMyProducts(c *gin.Context) {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "Failed to decode products"})
 		return
 	}
-
 	for i := range products {
 		displayProduct(c, &products[i])
 	}
 
-	c.JSON(http.StatusOK, gin.H{"products": products})
+	c.JSON(http.StatusOK, gin.H{"products": products, "items": products, "total": total, "page": page, "limit": limit, "total_pages": totalPages(total, limit)})
 }
 
 func (pc *ProductController) GetProduct(c *gin.Context) {
-	idParam := c.Param("id")
-	productID, err := primitive.ObjectIDFromHex(idParam)
-	if err != nil {
-		c.JSON(http.StatusBadRequest, gin.H{"error": "Invalid product ID"})
+	productID, ok := objectIDParam(c, "id")
+	if !ok {
 		return
 	}
 
-	productsCollection := database.GetCollection("products")
+	ctx, cancel := context.WithTimeout(c.Request.Context(), 10*time.Second)
+	defer cancel()
 
 	var product models.Product
-	err = productsCollection.FindOne(c.Request.Context(), bson.M{"_id": productID}).Decode(&product)
+	err := database.GetCollection("products").FindOne(ctx, bson.M{"_id": productID}).Decode(&product)
 	if err != nil {
-		c.JSON(http.StatusNotFound, gin.H{"error": "Product not found"})
+		if err == mongo.ErrNoDocuments {
+			c.JSON(http.StatusNotFound, gin.H{"error": "Product not found"})
+			return
+		}
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "Failed to fetch product"})
 		return
 	}
-
 	displayProduct(c, &product)
 
-	c.JSON(http.StatusOK, gin.H{"product": product})
+	var seller *models.SellerInfo
+	if !product.VendedorID.IsZero() {
+		var user models.User
+		if err := database.GetCollection("users").FindOne(ctx, bson.M{"_id": product.VendedorID}).Decode(&user); err == nil {
+			seller = &models.SellerInfo{
+				ID:         user.ID,
+				Name:       user.Name,
+				PictureURL: absoluteURL(c, user.PictureURL),
+			}
+		}
+	}
+	c.JSON(http.StatusOK, gin.H{"product": product, "vendedor": seller})
+}
+
+type productInput struct {
+	Nombre      string   `json:"nombre"`
+	Descripcion string   `json:"descripcion"`
+	Precio      float64  `json:"precio"`
+	Stock       int      `json:"stock"`
+	Categoria   string   `json:"categoria"`
+	ImagenURL   string   `json:"imagen_url"`
+	Imagenes    []string `json:"imagenes"`
+	Activo      *bool    `json:"activo"`
 }
 
 func (pc *ProductController) CreateProduct(c *gin.Context) {
@@ -153,57 +248,58 @@ func (pc *ProductController) CreateProduct(c *gin.Context) {
 		c.JSON(http.StatusUnauthorized, gin.H{"error": "User not authenticated"})
 		return
 	}
-
-	type ProductInput struct {
-		Nombre      string   `json:"nombre" binding:"required"`
-		Descripcion string   `json:"descripcion"`
-		Precio      float64  `json:"precio" binding:"required,gt=0"`
-		Stock       int      `json:"stock" binding:"gte=0"`
-		Categoria   string   `json:"categoria"`
-		ImagenURL   string   `json:"imagen_url"`
-		Imagenes    []string `json:"imagenes"`
-	}
-
-	var input ProductInput
-	if err := c.ShouldBindJSON(&input); err != nil {
-		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+	roleVal, _ := c.Get("role")
+	userRole, _ := roleVal.(models.Role)
+	if userRole != models.RoleADMIN && userRole != models.RoleVENDEDOR {
+		c.JSON(http.StatusForbidden, gin.H{"error": "Only sellers or admins can create products"})
 		return
 	}
 
-	if len(input.Imagenes) == 0 && input.ImagenURL != "" {
-		input.Imagenes = []string{input.ImagenURL}
+	var input productInput
+	if err := c.ShouldBindJSON(&input); err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "Invalid request body"})
+		return
 	}
-	if len(input.Imagenes) > 0 && input.ImagenURL == "" {
-		input.ImagenURL = input.Imagenes[0]
+	input.Nombre = strings.TrimSpace(input.Nombre)
+	input.Descripcion = strings.TrimSpace(input.Descripcion)
+	input.Categoria = strings.TrimSpace(input.Categoria)
+	if input.Nombre == "" || input.Precio <= 0 || input.Stock < 0 {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "Nombre, precio > 0 y stock >= 0 son requeridos"})
+		return
 	}
-	input.ImagenURL = relativeURL(c, input.ImagenURL)
-	for i := range input.Imagenes {
-		input.Imagenes[i] = relativeURL(c, input.Imagenes[i])
+	if input.Categoria == "" {
+		input.Categoria = "Artesanías"
 	}
 
-	productsCollection := database.GetCollection("products")
+	imagenURL, imagenes := normalizeImages(c, input.ImagenURL, input.Imagenes)
+	activo := true
+	if input.Activo != nil {
+		activo = *input.Activo
+	}
 
+	now := time.Now()
 	newProduct := models.Product{
 		ID:          primitive.NewObjectID(),
 		Nombre:      input.Nombre,
 		Descripcion: input.Descripcion,
-		Precio:      input.Precio,
+		Precio:      math.Round(input.Precio*100) / 100,
 		Stock:       input.Stock,
 		Categoria:   input.Categoria,
-		ImagenURL:   input.ImagenURL,
-		Imagenes:    input.Imagenes,
+		ImagenURL:   imagenURL,
+		Imagenes:    imagenes,
 		VendedorID:  userID.(primitive.ObjectID),
-		CreatedAt:   time.Now(),
-		UpdatedAt:   time.Now(),
+		Activo:      activo,
+		CreatedAt:   now,
+		UpdatedAt:   now,
 	}
 
-	result, err := productsCollection.InsertOne(c.Request.Context(), newProduct)
-	if err != nil {
+	ctx, cancel := context.WithTimeout(c.Request.Context(), 10*time.Second)
+	defer cancel()
+	if _, err := database.GetCollection("products").InsertOne(ctx, newProduct); err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "Failed to create product"})
 		return
 	}
-
-	newProduct.ID = result.InsertedID.(primitive.ObjectID)
+	displayProduct(c, &newProduct)
 	c.JSON(http.StatusCreated, gin.H{"product": newProduct})
 }
 
@@ -213,99 +309,65 @@ func (pc *ProductController) UpdateProduct(c *gin.Context) {
 		c.JSON(http.StatusUnauthorized, gin.H{"error": "User not authenticated"})
 		return
 	}
-
-	idParam := c.Param("id")
-	productID, err := primitive.ObjectIDFromHex(idParam)
-	if err != nil {
-		c.JSON(http.StatusBadRequest, gin.H{"error": "Invalid product ID"})
+	productID, ok := objectIDParam(c, "id")
+	if !ok {
 		return
 	}
 
-	type ProductInput struct {
-		Nombre      *string  `json:"nombre"`
-		Descripcion *string  `json:"descripcion"`
-		Precio      *float64 `json:"precio"`
-		Stock       *int     `json:"stock"`
-		Categoria   *string  `json:"categoria"`
-		ImagenURL   *string  `json:"imagen_url"`
-		Imagenes    []string `json:"imagenes"`
-	}
-
-	var input ProductInput
+	var input productInput
 	if err := c.ShouldBindJSON(&input); err != nil {
-		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+		c.JSON(http.StatusBadRequest, gin.H{"error": "Invalid request body"})
 		return
 	}
 
-	productsCollection := database.GetCollection("products")
+	ctx, cancel := context.WithTimeout(c.Request.Context(), 10*time.Second)
+	defer cancel()
+	col := database.GetCollection("products")
 
-	var existingProduct models.Product
-	err = productsCollection.FindOne(c.Request.Context(), bson.M{"_id": productID}).Decode(&existingProduct)
-	if err != nil {
+	var existing models.Product
+	if err := col.FindOne(ctx, bson.M{"_id": productID}).Decode(&existing); err != nil {
 		c.JSON(http.StatusNotFound, gin.H{"error": "Product not found"})
 		return
 	}
-
-	// Check if user is admin or the vendor
 	roleVal, _ := c.Get("role")
 	userRole, _ := roleVal.(models.Role)
-	if userRole != models.RoleADMIN && existingProduct.VendedorID != userID.(primitive.ObjectID) {
+	if userRole != models.RoleADMIN && existing.VendedorID != userID.(primitive.ObjectID) {
 		c.JSON(http.StatusForbidden, gin.H{"error": "Not authorized to update this product"})
 		return
 	}
 
-	if input.ImagenURL != nil {
-		normalized := relativeURL(c, *input.ImagenURL)
-		input.ImagenURL = &normalized
+	set := bson.M{"updated_at": time.Now()}
+	if strings.TrimSpace(input.Nombre) != "" {
+		set["nombre"] = strings.TrimSpace(input.Nombre)
 	}
-	for i := range input.Imagenes {
-		input.Imagenes[i] = relativeURL(c, input.Imagenes[i])
+	if input.Descripcion != "" || c.Request.ContentLength > 0 {
+		set["descripcion"] = strings.TrimSpace(input.Descripcion)
 	}
-
-	update := bson.M{
-		"$set": bson.M{
-			"updated_at": time.Now(),
-		},
+	if input.Precio > 0 {
+		set["precio"] = math.Round(input.Precio*100) / 100
 	}
-
-	if input.Nombre != nil && *input.Nombre != "" {
-		update["$set"].(bson.M)["nombre"] = *input.Nombre
+	if input.Stock >= 0 && (input.Stock != 0 || c.Request.ContentLength > 0) {
+		set["stock"] = input.Stock
 	}
-	if input.Descripcion != nil {
-		update["$set"].(bson.M)["descripcion"] = *input.Descripcion
+	if strings.TrimSpace(input.Categoria) != "" {
+		set["categoria"] = strings.TrimSpace(input.Categoria)
 	}
-	if input.Precio != nil && *input.Precio > 0 {
-		update["$set"].(bson.M)["precio"] = *input.Precio
+	if input.Activo != nil {
+		set["activo"] = *input.Activo
 	}
-	if input.Stock != nil && *input.Stock >= 0 {
-		update["$set"].(bson.M)["stock"] = *input.Stock
-	}
-	if input.Categoria != nil {
-		update["$set"].(bson.M)["categoria"] = *input.Categoria
-	}
-	if input.Imagenes != nil {
-		update["$set"].(bson.M)["imagenes"] = input.Imagenes
-		if input.ImagenURL == nil {
-			if len(input.Imagenes) > 0 {
-				update["$set"].(bson.M)["imagen_url"] = input.Imagenes[0]
-			} else {
-				update["$set"].(bson.M)["imagen_url"] = ""
-			}
+	if input.Imagenes != nil || input.ImagenURL != "" {
+		imagenURL, imagenes := normalizeImages(c, input.ImagenURL, input.Imagenes)
+		if input.Imagenes == nil && input.ImagenURL != "" {
+			imagenes = []string{imagenURL}
 		}
-	}
-	if input.ImagenURL != nil {
-		update["$set"].(bson.M)["imagen_url"] = *input.ImagenURL
-		if input.Imagenes == nil {
-			update["$set"].(bson.M)["imagenes"] = []string{*input.ImagenURL}
-		}
+		set["imagen_url"] = imagenURL
+		set["imagenes"] = imagenes
 	}
 
-	_, err = productsCollection.UpdateOne(c.Request.Context(), bson.M{"_id": productID}, update)
-	if err != nil {
+	if _, err := col.UpdateOne(ctx, bson.M{"_id": productID}, bson.M{"$set": set}); err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "Failed to update product"})
 		return
 	}
-
 	c.JSON(http.StatusOK, gin.H{"message": "Product updated"})
 }
 
@@ -315,37 +377,31 @@ func (pc *ProductController) DeleteProduct(c *gin.Context) {
 		c.JSON(http.StatusUnauthorized, gin.H{"error": "User not authenticated"})
 		return
 	}
-
-	idParam := c.Param("id")
-	productID, err := primitive.ObjectIDFromHex(idParam)
-	if err != nil {
-		c.JSON(http.StatusBadRequest, gin.H{"error": "Invalid product ID"})
+	productID, ok := objectIDParam(c, "id")
+	if !ok {
 		return
 	}
 
-	productsCollection := database.GetCollection("products")
+	ctx, cancel := context.WithTimeout(c.Request.Context(), 10*time.Second)
+	defer cancel()
+	col := database.GetCollection("products")
 
-	var existingProduct models.Product
-	err = productsCollection.FindOne(c.Request.Context(), bson.M{"_id": productID}).Decode(&existingProduct)
-	if err != nil {
+	var existing models.Product
+	if err := col.FindOne(ctx, bson.M{"_id": productID}).Decode(&existing); err != nil {
 		c.JSON(http.StatusNotFound, gin.H{"error": "Product not found"})
 		return
 	}
-
-	// Check if user is admin or the vendor
 	roleVal, _ := c.Get("role")
 	userRole, _ := roleVal.(models.Role)
-	if userRole != models.RoleADMIN && existingProduct.VendedorID != userID.(primitive.ObjectID) {
+	if userRole != models.RoleADMIN && existing.VendedorID != userID.(primitive.ObjectID) {
 		c.JSON(http.StatusForbidden, gin.H{"error": "Not authorized to delete this product"})
 		return
 	}
 
-	_, err = productsCollection.DeleteOne(c.Request.Context(), bson.M{"_id": productID})
-	if err != nil {
+	if _, err := col.DeleteOne(ctx, bson.M{"_id": productID}); err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "Failed to delete product"})
 		return
 	}
-
 	c.JSON(http.StatusOK, gin.H{"message": "Product deleted"})
 }
 
@@ -355,55 +411,201 @@ func (pc *ProductController) UploadImage(c *gin.Context) {
 		c.JSON(http.StatusUnauthorized, gin.H{"error": "User not authenticated"})
 		return
 	}
+	roleVal, _ := c.Get("role")
+	userRole, _ := roleVal.(models.Role)
+	if userRole != models.RoleADMIN && userRole != models.RoleVENDEDOR {
+		c.JSON(http.StatusForbidden, gin.H{"error": "Not authorized to upload product images"})
+		return
+	}
 
 	file, header, err := c.Request.FormFile("image")
 	if err != nil {
-		c.JSON(http.StatusBadRequest, gin.H{"error": "Image file required"})
+		c.JSON(http.StatusBadRequest, gin.H{"error": "No image file provided"})
 		return
 	}
 	defer file.Close()
 
-	if header.Size > 2*1024*1024 {
-		c.JSON(http.StatusBadRequest, gin.H{"error": "File size must be less than 2MB"})
+	if header.Size > 5*1024*1024 {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "File too large (max 5MB)"})
 		return
 	}
-
 	contentType := header.Header.Get("Content-Type")
-	if contentType != "image/jpeg" && contentType != "image/png" && contentType != "image/gif" && contentType != "image/webp" {
+	if !strings.HasPrefix(contentType, "image/") {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "Only image files are allowed"})
 		return
 	}
 
-	ext := filepath.Ext(header.Filename)
-	filename := fmt.Sprintf("%d_%s%s", time.Now().UnixNano(), userID.(primitive.ObjectID).Hex(), ext)
-	uploadPath := filepath.Join("./public/uploads", filename)
-
-	if err := os.MkdirAll("./public/uploads", 0755); err != nil {
+	ext := strings.ToLower(filepath.Ext(header.Filename))
+	if ext == "" {
+		ext = ".jpg"
+	}
+	filename := fmt.Sprintf("prod_%s_%d%s", userID.(primitive.ObjectID).Hex()[:8], time.Now().UnixNano(), ext)
+	uploadDir := "./public/uploads"
+	if err := os.MkdirAll(uploadDir, 0755); err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "Failed to create upload directory"})
 		return
 	}
-
-	out, err := os.Create(uploadPath)
+	dst := filepath.Join(uploadDir, filename)
+	out, err := os.Create(dst)
 	if err != nil {
-		c.JSON(http.StatusInternalServerError, gin.H{"error": "Failed to create file"})
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "Failed to save file"})
 		return
 	}
 	defer out.Close()
-
 	if _, err := io.Copy(out, file); err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "Failed to save file"})
 		return
 	}
-
-	if _, err := file.Seek(0, io.SeekStart); err != nil {
-		c.JSON(http.StatusInternalServerError, gin.H{"error": "Failed to read file"})
-		return
-	}
-	if err := saveUpload(c.Request.Context(), filename, file, contentType); err != nil {
-		c.JSON(http.StatusInternalServerError, gin.H{"error": "Failed to save file"})
-		return
+	if _, err := file.Seek(0, io.SeekStart); err == nil {
+		_ = saveUpload(c.Request.Context(), filename, file, contentType)
 	}
 
-	relativePath := fmt.Sprintf("/uploads/%s", filename)
-	c.JSON(http.StatusOK, gin.H{"url": relativePath})
+	c.JSON(http.StatusOK, gin.H{"url": "/uploads/" + filename})
+}
+
+func (pc *ProductController) GetProductReviews(c *gin.Context) {
+	productID, ok := objectIDParam(c, "id")
+	if !ok {
+		return
+	}
+	page, limit := paginationParams(c, 10, 50)
+	ctx, cancel := context.WithTimeout(c.Request.Context(), 10*time.Second)
+	defer cancel()
+
+	col := database.GetCollection("reviews")
+	filter := bson.M{"product_id": productID}
+	total, err := col.CountDocuments(ctx, filter)
+	if err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "Failed to count reviews"})
+		return
+	}
+
+	cursor, err := col.Find(ctx, filter, findOptions(page, limit, bson.D{{Key: "created_at", Value: -1}}))
+	if err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "Failed to fetch reviews"})
+		return
+	}
+	defer cursor.Close(ctx)
+
+	reviews := []models.Review{}
+	if err := cursor.All(ctx, &reviews); err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "Failed to decode reviews"})
+		return
+	}
+
+	var stats struct {
+		Average float64 `bson:"avg"`
+		Count   int     `bson:"count"`
+	}
+	pipeline := []bson.M{
+		{"$match": filter},
+		{"$group": bson.M{"_id": nil, "avg": bson.M{"$avg": "$rating"}, "count": bson.M{"$sum": 1}}},
+	}
+	statsCursor, err := col.Aggregate(ctx, pipeline)
+	if err == nil {
+		defer statsCursor.Close(ctx)
+		if statsCursor.Next(ctx) {
+			_ = statsCursor.Decode(&stats)
+		}
+	}
+	average := math.Round(stats.Average*10) / 10
+	if stats.Count > 0 {
+		total = int64(stats.Count)
+	}
+
+	c.JSON(http.StatusOK, gin.H{
+		"reviews":        reviews,
+		"items":          reviews,
+		"total":          total,
+		"average_rating": average,
+		"rating_count":   stats.Count,
+		"page":           page,
+		"limit":          limit,
+		"total_pages":    totalPages(total, limit),
+	})
+}
+
+type reviewInput struct {
+	Rating  int    `json:"rating"`
+	Comment string `json:"comment"`
+}
+
+func (pc *ProductController) CreateReview(c *gin.Context) {
+	productID, ok := objectIDParam(c, "id")
+	if !ok {
+		return
+	}
+	userID, exists := c.Get("user_id")
+	if !exists {
+		c.JSON(http.StatusUnauthorized, gin.H{"error": "User not authenticated"})
+		return
+	}
+
+	var req reviewInput
+	if err := c.ShouldBindJSON(&req); err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "Invalid request body"})
+		return
+	}
+	req.Rating = clampInt(req.Rating, 1, 5)
+	comment := sanitizeString(req.Comment)
+	if comment == "" {
+		comment = "Sin comentario"
+	}
+
+	ctx, cancel := context.WithTimeout(c.Request.Context(), 10*time.Second)
+	defer cancel()
+
+	var user models.User
+	if err := database.GetCollection("users").FindOne(ctx, bson.M{"_id": userID}).Decode(&user); err != nil {
+		c.JSON(http.StatusUnauthorized, gin.H{"error": "User not found"})
+		return
+	}
+	if err := database.GetCollection("products").FindOne(ctx, bson.M{"_id": productID}).Err(); err != nil {
+		c.JSON(http.StatusNotFound, gin.H{"error": "Product not found"})
+		return
+	}
+
+	now := time.Now()
+	filter := bson.M{"product_id": productID, "user_id": userID}
+	update := bson.M{
+		"$set": bson.M{
+			"rating":     req.Rating,
+			"comment":    comment,
+			"user_name":  user.Name,
+			"updated_at": now,
+		},
+		"$setOnInsert": bson.M{"created_at": now},
+	}
+	col := database.GetCollection("reviews")
+	if _, err := col.UpdateOne(ctx, filter, update, options.Update().SetUpsert(true)); err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "Failed to save review"})
+		return
+	}
+
+	var review models.Review
+	if err := col.FindOne(ctx, filter).Decode(&review); err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "Failed to load review"})
+		return
+	}
+	c.JSON(http.StatusCreated, gin.H{"review": review, "message": "Review saved"})
+}
+
+func (pc *ProductController) DeleteReview(c *gin.Context) {
+	reviewID, ok := objectIDParam(c, "id")
+	if !ok {
+		return
+	}
+	ctx, cancel := context.WithTimeout(c.Request.Context(), 10*time.Second)
+	defer cancel()
+
+	result, err := database.GetCollection("reviews").DeleteOne(ctx, bson.M{"_id": reviewID})
+	if err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "Failed to delete review"})
+		return
+	}
+	if result.DeletedCount == 0 {
+		c.JSON(http.StatusNotFound, gin.H{"error": "Review not found"})
+		return
+	}
+	c.JSON(http.StatusOK, gin.H{"message": "Review deleted"})
 }

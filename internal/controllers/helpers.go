@@ -1,0 +1,82 @@
+package controllers
+
+import (
+	"math"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/gin-gonic/gin"
+	"go.mongodb.org/mongo-driver/bson"
+	"go.mongodb.org/mongo-driver/bson/primitive"
+	"go.mongodb.org/mongo-driver/mongo/options"
+)
+
+func paginationParams(c *gin.Context, defaultLimit, maxLimit int64) (int64, int64) {
+	page, _ := strconv.ParseInt(c.DefaultQuery("page", "1"), 10, 64)
+	limit, _ := strconv.ParseInt(c.DefaultQuery("limit", strconv.FormatInt(defaultLimit, 10)), 10, 64)
+	if page < 1 {
+		page = 1
+	}
+	if limit < 1 {
+		limit = defaultLimit
+	}
+	if limit > maxLimit {
+		limit = maxLimit
+	}
+	return page, limit
+}
+
+func findOptions(page, limit int64, sort bson.D) *options.FindOptions {
+	skip := (page - 1) * limit
+	return options.Find().SetSort(sort).SetSkip(skip).SetLimit(limit)
+}
+
+func totalPages(total, limit int64) int64 {
+	if limit <= 0 {
+		return 1
+	}
+	pages := int64(math.Ceil(float64(total) / float64(limit)))
+	if pages < 1 {
+		return 1
+	}
+	return pages
+}
+
+func objectIDParam(c *gin.Context, name string) (primitive.ObjectID, bool) {
+	id, err := primitive.ObjectIDFromHex(c.Param(name))
+	if err != nil {
+		c.JSON(400, gin.H{"error": "Invalid " + name})
+		return primitive.NilObjectID, false
+	}
+	return id, true
+}
+
+func objectIDFromHex(hex string) (primitive.ObjectID, error) {
+	return primitive.ObjectIDFromHex(strings.TrimSpace(hex))
+}
+
+func parseTimeOrNow(value string) time.Time {
+	if value == "" {
+		return time.Now()
+	}
+	t, err := time.Parse(time.RFC3339, value)
+	if err != nil {
+		return time.Now()
+	}
+	return t
+}
+
+func sanitizeString(s string) string {
+	return strings.TrimSpace(s)
+}
+
+func clampInt(v, min, max int) int {
+	if v < min {
+		return min
+	}
+	if v > max {
+		return max
+	}
+	return v
+}
