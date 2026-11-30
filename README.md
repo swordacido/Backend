@@ -57,6 +57,19 @@ go run ./cmd/server
 
 La verificación de servicio responde en `GET /health`. La configuración local se toma de `.env`, que no se versiona.
 
+## Inicio rápido en Windows
+
+### Scripts disponibles
+
+- **`start.bat`**: descarga las dependencias de Go, compila `huasteca-server.exe`, inicia el servidor y abre `http://localhost:8080` cuando `GET /health` responde. Es el que se usa a diario.
+- **`instalar-e-iniciar.bat`**: pensado para una PC Windows nueva. Comprueba si existe `winget`, instala Go (`GoLang.Go`) si falta, agrega `C:\Program Files\Go\bin` al `PATH` de esa ventana y luego llama a `start.bat`.
+- **`start.sh`**: alternativa para Linux/macOS; compila y deja el servidor corriendo en segundo plano con salida en `server.log`.
+- **`stop.sh`**: detiene el proceso del servidor en Linux/macOS.
+
+Los dos archivos `.bat` se ubican solos en la carpeta del proyecto (`%~dp0`), así que funcionan sin importar desde dónde se abran ni en qué unidad esté el proyecto. La dirección no cambia: el servicio sigue en `http://localhost:8080` y CORS permite `http://localhost:4200`.
+
+`winget` es el gestor de paquetes de Windows 10/11; necesita conexión a internet y, en algunos casos, permisos de administrador. Instala Go, pero **no instala MongoDB**: para la base de datos usa un MongoDB local en `mongodb://localhost:27017/huasteca` o define `MONGO_URI` en `.env`. Si existe `.env`, se usa su configuración; si no, se aplican los valores por defecto. Para detener el servicio, cierra la ventana o pulsa `Ctrl+C`.
+
 ## Despliegue
 
 `render.yaml` describe el servicio web de Render: compila con `go build -o huasteca-server-prod ./cmd/server`, usa `healthCheckPath: /health` y recibe `MONGO_URI`, `JWT_SECRET`, `GOOGLE_CLIENT_ID`, `PORT`, `CORS_ORIGINS` y `GIN_MODE` como variables de entorno.
