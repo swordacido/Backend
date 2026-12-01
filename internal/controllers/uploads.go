@@ -54,8 +54,8 @@ func uploadContentType(filename string, stored string) string {
 }
 
 func ServeUpload(c *gin.Context) {
-	filename := c.Param("filename")
-	if filename == "" || strings.Contains(filename, "..") || strings.ContainsAny(filename, `/\`) {
+	filename := filepath.Base(c.Param("filename"))
+	if filename == "" || filename == "." || filename == ".." || strings.ContainsAny(filename, `/\`) {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "Invalid filename"})
 		return
 	}
@@ -75,16 +75,18 @@ func ServeUpload(c *gin.Context) {
 					}
 				}
 			}
+			c.Header("X-Content-Type-Options", "nosniff")
 			c.DataFromReader(http.StatusOK, file.Length, uploadContentType(filename, stored), stream, nil)
 			return
 		}
 	}
 
-	localPath := filepath.Join("./public/uploads", filepath.Base(filename))
+	localPath := filepath.Join("./public/uploads", filename)
 	info, err := os.Stat(localPath)
 	if err != nil || info.IsDir() {
 		c.JSON(http.StatusNotFound, gin.H{"error": "File not found"})
 		return
 	}
+	c.Header("X-Content-Type-Options", "nosniff")
 	http.ServeFile(c.Writer, c.Request, localPath)
 }

@@ -42,71 +42,41 @@ func GetCollection(name string) *mongo.Collection {
 }
 
 func CreateIndexes() error {
-	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
-	defer cancel()
+	ctx := context.Background()
 
-	if _, err := GetCollection("users").Indexes().CreateOne(ctx, mongo.IndexModel{
-		Keys:    bson.D{{Key: "email", Value: 1}},
-		Options: options.Index().SetUnique(true),
-	}); err != nil {
-		return fmt.Errorf("failed to create users email index: %w", err)
-	}
-
-	productIndexes := []mongo.IndexModel{
-		{Keys: bson.D{{Key: "created_at", Value: -1}}},
-		{Keys: bson.D{{Key: "vendedor_id", Value: 1}, {Key: "created_at", Value: -1}}},
-		{Keys: bson.D{{Key: "categoria", Value: 1}}},
-		{Keys: bson.D{{Key: "activo", Value: 1}}},
-	}
-	if _, err := GetCollection("products").Indexes().CreateMany(ctx, productIndexes); err != nil {
-		log.Printf("Warning: failed to create product indexes: %v", err)
-	}
-
-	reviewIndexes := []mongo.IndexModel{
-		{Keys: bson.D{{Key: "product_id", Value: 1}, {Key: "created_at", Value: -1}}},
-		{Keys: bson.D{{Key: "product_id", Value: 1}, {Key: "user_id", Value: 1}}, Options: options.Index().SetUnique(true)},
-	}
-	if _, err := GetCollection("reviews").Indexes().CreateMany(ctx, reviewIndexes); err != nil {
-		log.Printf("Warning: failed to create review indexes: %v", err)
-	}
-
-	orderIndexes := []mongo.IndexModel{
-		{Keys: bson.D{{Key: "created_at", Value: -1}}},
-		{Keys: bson.D{{Key: "comprador_id", Value: 1}, {Key: "created_at", Value: -1}}},
-		{Keys: bson.D{{Key: "order_number", Value: 1}}, Options: options.Index().SetUnique(true)},
-	}
-	if _, err := GetCollection("orders").Indexes().CreateMany(ctx, orderIndexes); err != nil {
-		log.Printf("Warning: failed to create order indexes: %v", err)
+	specs := []struct {
+		collection string
+		model      mongo.IndexModel
+	}{
+		{"users", mongo.IndexModel{
+			Keys:    bson.D{{Key: "email", Value: 1}},
+			Options: options.Index().SetUnique(true),
+		}},
+		{"sessions", mongo.IndexModel{
+			Keys:    bson.D{{Key: "refresh_hash", Value: 1}},
+			Options: options.Index().SetUnique(true),
+		}},
+		{"sessions", mongo.IndexModel{Keys: bson.D{{Key: "used_hashes", Value: 1}}}},
+		{"sessions", mongo.IndexModel{Keys: bson.D{{Key: "user_id", Value: 1}}}},
+		// TTL: Mongo borra solo las sesiones expiradas
+		{"sessions", mongo.IndexModel{
+			Keys:    bson.D{{Key: "expires_at", Value: 1}},
+			Options: options.Index().SetExpireAfterSeconds(0),
+		}},
+		// TTL: limpia los contadores de intentos fallidos
+		{"login_attempts", mongo.IndexModel{
+			Keys:    bson.D{{Key: "expires_at", Value: 1}},
+			Options: options.Index().SetExpireAfterSeconds(0),
+		}},
 	}
 
-	ventaIndexes := []mongo.IndexModel{
-		{Keys: bson.D{{Key: "fecha", Value: -1}}},
-		{Keys: bson.D{{Key: "comprador_id", Value: 1}, {Key: "fecha", Value: -1}}},
-		{Keys: bson.D{{Key: "vendedor_id", Value: 1}, {Key: "fecha", Value: -1}}},
-		{Keys: bson.D{{Key: "order_id", Value: 1}}},
-	}
-	if _, err := GetCollection("ventas").Indexes().CreateMany(ctx, ventaIndexes); err != nil {
-		log.Printf("Warning: failed to create venta indexes: %v", err)
+	for _, s := range specs {
+		if _, err := GetCollection(s.collection).Indexes().CreateOne(ctx, s.model); err != nil {
+			return fmt.Errorf("failed to create index on %s: %w", s.collection, err)
+		}
 	}
 
-	convIndexes := []mongo.IndexModel{
-		{Keys: bson.D{{Key: "last_message_at", Value: -1}}},
-		{Keys: bson.D{{Key: "customer_id", Value: 1}, {Key: "last_message_at", Value: -1}}},
-		{Keys: bson.D{{Key: "status", Value: 1}}},
-	}
-	if _, err := GetCollection("conversations").Indexes().CreateMany(ctx, convIndexes); err != nil {
-		log.Printf("Warning: failed to create conversation indexes: %v", err)
-	}
-
-	msgIndexes := []mongo.IndexModel{
-		{Keys: bson.D{{Key: "conversation_id", Value: 1}, {Key: "created_at", Value: 1}}},
-		{Keys: bson.D{{Key: "sender_id", Value: 1}, {Key: "created_at", Value: -1}}},
-	}
-	if _, err := GetCollection("chat").Indexes().CreateMany(ctx, msgIndexes); err != nil {
-		log.Printf("Warning: failed to create chat indexes: %v", err)
-	}
-
-	log.Println("Indexes created/verified")
+	log.Println("Indexes created successfully")
 	return nil
 }
 

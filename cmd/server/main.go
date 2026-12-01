@@ -4,7 +4,6 @@ import (
 	"context"
 	"log"
 	"net/http"
-	"net/url"
 	"os"
 	"os/signal"
 	"path/filepath"
@@ -42,22 +41,17 @@ func main() {
 
 	r := gin.Default()
 
+	if err := r.SetTrustedProxies(cfg.GetTrustedProxies()); err != nil {
+		log.Fatalf("Invalid TRUSTED_PROXIES: %v", err)
+	}
+
+	r.Use(middleware.SecurityHeadersMiddleware())
+	r.Use(middleware.NewRateLimiter(120, time.Minute).ByIP())
+
 	corsConfig := cors.DefaultConfig()
 	allowedOrigins := cfg.GetCORSOrigins()
-	corsConfig.AllowOrigins = nil
-	corsConfig.AllowOriginFunc = func(origin string) bool {
-		for _, allowed := range allowedOrigins {
-			if origin == allowed {
-				return true
-			}
-		}
-		parsed, err := url.Parse(origin)
-		if err != nil {
-			return false
-		}
-		host := parsed.Hostname()
-		return host == "localhost" || strings.HasSuffix(host, ".vercel.app") || strings.HasSuffix(host, ".onrender.com")
-	}
+	corsConfig.AllowOrigins = allowedOrigins
+	corsConfig.AllowOriginFunc = nil // evitar wildcards de plataforma con credenciales
 	corsConfig.AllowMethods = []string{"GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"}
 	corsConfig.AllowHeaders = []string{"Origin", "Content-Type", "Accept", "Authorization"}
 	corsConfig.AllowCredentials = true
@@ -90,9 +84,13 @@ func main() {
 	ventasController := controllers.NewVentasController()
 	chatController := controllers.NewChatController()
 
+	authLimiter := middleware.NewRateLimiter(10, time.Minute).ByIP()
+	writeLimiter := middleware.NewRateLimiter(30, time.Minute).ByUserOrIP()
+
 	api := r.Group("/api/v1")
 	{
 		auth := api.Group("/auth")
+		auth.Use(authLimiter)
 		{
 			auth.POST("/google", authController.GoogleAuth)
 		}
@@ -106,6 +104,7 @@ func main() {
 
 		authenticated := api.Group("")
 		authenticated.Use(middleware.AuthMiddleware(cfg.JWT_SECRET))
+		authenticated.Use(writeLimiter)
 		{
 			authenticated.GET("/me", authController.GetCurrentUser)
 			authenticated.PUT("/me", authController.UpdateProfile)
@@ -160,7 +159,15 @@ func main() {
 		}
 	}
 
-	srv := &http.Server{Addr: cfg.GetServerAddress(), Handler: r}
+	srv := &http.Server{
+		Addr:              cfg.GetServerAddress(),
+		Handler:           r,
+		ReadHeaderTimeout: 5 * time.Second,
+		ReadTimeout:       15 * time.Second,
+		WriteTimeout:      30 * time.Second,
+		IdleTimeout:       60 * time.Second,
+		MaxHeaderBytes:    1 << 20,
+	}
 	go func() {
 		log.Printf("Server starting on %s", cfg.GetServerAddress())
 		if err := srv.ListenAndServe(); err != nil && err != http.ErrServerClosed {

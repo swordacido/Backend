@@ -316,10 +316,16 @@ func (cc *ChatController) SendConversationMessage(c *gin.Context) {
 		return
 	}
 	var req struct{ Text string `json:"text"` }
-	if err := c.ShouldBindJSON(&req); err != nil || strings.TrimSpace(req.Text) == "" {
+	if err := c.ShouldBindJSON(&req); err != nil {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "Message cannot be empty"})
 		return
 	}
+	text := clampLen(req.Text, MaxChatMessageLen)
+	if strings.TrimSpace(text) == "" {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "Message cannot be empty"})
+		return
+	}
+	req.Text = text
 	ctx, cancel := chatCtx(c)
 	defer cancel()
 	var conv models.Conversation
@@ -461,10 +467,16 @@ func (cc *ChatController) SendMessage(c *gin.Context) {
 		return
 	}
 	var req struct{ Text string `json:"text"` }
-	if err := c.ShouldBindJSON(&req); err != nil || strings.TrimSpace(req.Text) == "" {
+	if err := c.ShouldBindJSON(&req); err != nil {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "Invalid message"})
 		return
 	}
+	text := clampLen(req.Text, MaxChatMessageLen)
+	if strings.TrimSpace(text) == "" {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "Invalid message"})
+		return
+	}
+	req.Text = text
 	ctx, cancel := chatCtx(c)
 	defer cancel()
 	var user models.User
@@ -500,10 +512,16 @@ func (cc *ChatController) ReplyMessage(c *gin.Context) {
 		return
 	}
 	var req struct{ Text string `json:"text"` }
-	if err := c.ShouldBindJSON(&req); err != nil || strings.TrimSpace(req.Text) == "" {
+	if err := c.ShouldBindJSON(&req); err != nil {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "Invalid reply"})
 		return
 	}
+	text := clampLen(req.Text, MaxChatMessageLen)
+	if strings.TrimSpace(text) == "" {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "Invalid reply"})
+		return
+	}
+	req.Text = text
 	ctx, cancel := chatCtx(c)
 	defer cancel()
 	var target models.ChatMessage

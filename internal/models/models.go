@@ -37,11 +37,19 @@ type User struct {
 	Email      string             `bson:"email" json:"email"`
 	Name       string             `bson:"name" json:"name"`
 	PictureURL string             `bson:"picture_url" json:"picture_url"`
-	Ubicacion  string             `bson:"ubicacion,omitempty" json:"ubicacion"`
 	Role       Role               `bson:"role" json:"role"`
-	GoogleID   string             `bson:"google_id" json:"google_id"`
+	GoogleID   string             `bson:"google_id" json:"-"`
 	CreatedAt  time.Time          `bson:"created_at" json:"created_at"`
 	UpdatedAt  time.Time          `bson:"updated_at" json:"updated_at"`
+
+	// --- Seguridad ---
+	EmailVerified  bool     `bson:"email_verified" json:"email_verified"`
+	Disabled       bool     `bson:"disabled" json:"-"`
+	TOTPEnabled    bool     `bson:"totp_enabled" json:"totp_enabled"`
+	TOTPSecretEnc  string   `bson:"totp_secret_enc,omitempty" json:"-"`
+	TOTPPendingEnc string   `bson:"totp_pending_enc,omitempty" json:"-"`
+	TOTPLastStep   int64    `bson:"totp_last_step,omitempty" json:"-"`
+	RecoveryHashes []string `bson:"recovery_hashes,omitempty" json:"-"`
 }
 
 type Product struct {
