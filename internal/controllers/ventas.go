@@ -134,8 +134,8 @@ func (vc *VentasController) CreateVenta(c *gin.Context) {
 		ProductoID string `json:"producto_id"`
 		Cantidad   int    `json:"cantidad"`
 	}
-	if err := c.ShouldBindJSON(&input); err != nil || input.ProductoID == "" || input.Cantidad <= 0 {
-		c.JSON(http.StatusBadRequest, gin.H{"error": "producto_id y cantidad > 0 son requeridos"})
+	if err := c.ShouldBindJSON(&input); err != nil || input.ProductoID == "" || input.Cantidad <= 0 || input.Cantidad > MaxItemQuantity {
+		c.JSON(http.StatusBadRequest, gin.H{"error": fmt.Sprintf("producto_id y cantidad (1-%d) son requeridos", MaxItemQuantity)})
 		return
 	}
 	order, err := vc.createOrderInternal(c.Request.Context(), userID, []struct {
@@ -179,13 +179,17 @@ func (vc *VentasController) CreateOrder(c *gin.Context) {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "items requeridos"})
 		return
 	}
+	if len(req.Items) > MaxOrderItems {
+		c.JSON(http.StatusBadRequest, gin.H{"error": fmt.Sprintf("Máximo %d artículos por pedido", MaxOrderItems)})
+		return
+	}
 	items := make([]struct {
 		ProductoID string
 		Cantidad   int
 	}, 0, len(req.Items))
 	for _, it := range req.Items {
-		if it.ProductoID == "" || it.Cantidad <= 0 {
-			c.JSON(http.StatusBadRequest, gin.H{"error": "Cada item requiere producto_id y cantidad > 0"})
+		if it.ProductoID == "" || it.Cantidad <= 0 || it.Cantidad > MaxItemQuantity {
+			c.JSON(http.StatusBadRequest, gin.H{"error": fmt.Sprintf("Cada item requiere producto_id y cantidad entre 1 y %d", MaxItemQuantity)})
 			return
 		}
 		items = append(items, struct {
@@ -193,6 +197,9 @@ func (vc *VentasController) CreateOrder(c *gin.Context) {
 			Cantidad   int
 		}{ProductoID: it.ProductoID, Cantidad: it.Cantidad})
 	}
+
+	req.ShippingAddress = clampLen(req.ShippingAddress, MaxShippingAddressLen)
+	req.Notes = clampLen(req.Notes, MaxOrderNotesLen)
 
 	paymentMethod := req.PaymentMethod
 	if paymentMethod == "" {
@@ -283,7 +290,7 @@ func (vc *VentasController) createOrderInternal(reqCtx context.Context, userID p
 	}
 	order := models.Order{
 		ID: primitive.NewObjectID(), OrderNumber: newOrderNumber(), CompradorID: userID,
-		Items: orderItems, Total: math.Round(total * 100) / 100, Status: status,
+		Items: orderItems, Total: math.Round(total*100) / 100, Status: status,
 		PaymentMethod: paymentMethod, ShippingAddress: shippingAddress, Notes: notes,
 		CreatedAt: now, UpdatedAt: now,
 	}

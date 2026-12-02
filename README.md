@@ -72,6 +72,6 @@ Los dos archivos `.bat` se ubican solos en la carpeta del proyecto (`%~dp0`), as
 
 ## Despliegue
 
-`render.yaml` describe el servicio web de Render: compila con `go build -o huasteca-server-prod ./cmd/server`, usa `healthCheckPath: /health` y recibe `MONGO_URI`, `JWT_SECRET`, `GOOGLE_CLIENT_ID`, `PORT`, `CORS_ORIGINS` y `GIN_MODE` como variables de entorno.
+`render.yaml` describe el servicio web de Render: compila con `go build -o huasteca-server-prod ./cmd/server`, usa `healthCheckPath: /health` y recibe `MONGO_URI`, `JWT_SECRET`, `TOTP_ENC_KEY`, `GOOGLE_CLIENT_ID`, `PORT`, `CORS_ORIGINS` y `GIN_MODE` como variables de entorno. En producción, `TOTP_ENC_KEY` debe estar configurada y mantenerse estable entre despliegues; si falta, el servidor no arranca. Conserva cualquier valor ya existente: cambiarlo impide descifrar los secretos 2FA guardados.
 
 El frontend permite el origen `https://huasteca-angular.vercel.app` mediante `CORS_ORIGINS`.

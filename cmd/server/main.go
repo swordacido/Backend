@@ -4,7 +4,6 @@ import (
 	"context"
 	"log"
 	"net/http"
-	"net/url"
 	"os"
 	"os/signal"
 	"path/filepath"
@@ -41,23 +40,16 @@ func main() {
 	}
 
 	r := gin.Default()
+	if err := r.SetTrustedProxies(cfg.GetTrustedProxies()); err != nil {
+		log.Fatalf("Invalid TRUSTED_PROXIES: %v", err)
+	}
+	r.Use(middleware.SecurityHeadersMiddleware())
+	r.Use(middleware.NewRateLimiter(120, time.Minute).ByIP())
 
 	corsConfig := cors.DefaultConfig()
 	allowedOrigins := cfg.GetCORSOrigins()
-	corsConfig.AllowOrigins = nil
-	corsConfig.AllowOriginFunc = func(origin string) bool {
-		for _, allowed := range allowedOrigins {
-			if origin == allowed {
-				return true
-			}
-		}
-		parsed, err := url.Parse(origin)
-		if err != nil {
-			return false
-		}
-		host := parsed.Hostname()
-		return host == "localhost" || strings.HasSuffix(host, ".vercel.app") || strings.HasSuffix(host, ".onrender.com")
-	}
+	corsConfig.AllowOrigins = allowedOrigins
+	corsConfig.AllowOriginFunc = nil
 	corsConfig.AllowMethods = []string{"GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"}
 	corsConfig.AllowHeaders = []string{"Origin", "Content-Type", "Accept", "Authorization"}
 	corsConfig.AllowCredentials = true
@@ -86,15 +78,25 @@ func main() {
 	r.GET("/health", func(c *gin.Context) { c.JSON(http.StatusOK, gin.H{"status": "ok"}) })
 
 	authController := controllers.NewAuthController(cfg)
+	adminUsersController := controllers.NewAdminUsersController()
+	sellerAppsController := controllers.NewSellerApplicationsController()
 	productController := controllers.NewProductController()
 	ventasController := controllers.NewVentasController()
 	chatController := controllers.NewChatController()
 
+	authLimiter := middleware.NewRateLimiter(10, time.Minute).ByIP()
+	writeLimiter := middleware.NewRateLimiter(30, time.Minute).ByUserOrIP()
+
 	api := r.Group("/api/v1")
 	{
 		auth := api.Group("/auth")
+		auth.Use(authLimiter)
 		{
+			auth.POST("/register", authController.Register)
+			auth.POST("/login", authController.Login)
 			auth.POST("/google", authController.GoogleAuth)
+			auth.POST("/refresh", authController.Refresh)
+			auth.POST("/2fa/verify", authController.Verify2FA)
 		}
 
 		products := api.Group("/products")
@@ -106,7 +108,13 @@ func main() {
 
 		authenticated := api.Group("")
 		authenticated.Use(middleware.AuthMiddleware(cfg.JWT_SECRET))
+		authenticated.Use(writeLimiter)
 		{
+			authenticated.POST("/auth/logout", authController.Logout)
+			authenticated.POST("/auth/logout-all", authController.LogoutAll)
+			authenticated.POST("/auth/2fa/setup", authController.Setup2FA)
+			authenticated.POST("/auth/2fa/enable", authController.Enable2FA)
+			authenticated.POST("/auth/2fa/disable", authController.Disable2FA)
 			authenticated.GET("/me", authController.GetCurrentUser)
 			authenticated.PUT("/me", authController.UpdateProfile)
 			authenticated.POST("/me/upload", authController.UploadProfileImage)
@@ -148,11 +156,20 @@ func main() {
 				chat.GET("/unread-count", chatController.UnreadCount)
 			}
 
+			authenticated.POST("/seller-applications", sellerAppsController.Create)
+			authenticated.GET("/seller-applications/mine", sellerAppsController.Mine)
+
 			admin := authenticated.Group("/admin")
 			admin.Use(middleware.RBACMiddleware(models.RoleADMIN))
 			{
 				admin.GET("/ventas", ventasController.GetVentas)
 				admin.GET("/users", authController.GetUsers)
+				admin.PATCH("/users/:id/role", adminUsersController.UpdateUserRole)
+				admin.POST("/users/:id/ban", adminUsersController.BanUser)
+				admin.POST("/users/:id/unban", adminUsersController.UnbanUser)
+				admin.DELETE("/users/:id", adminUsersController.DeleteUser)
+				admin.GET("/seller-applications", sellerAppsController.AdminList)
+				admin.PATCH("/seller-applications/:id/review", sellerAppsController.Review)
 				admin.GET("/orders", ventasController.GetOrders)
 				admin.PATCH("/orders/:id/status", ventasController.UpdateOrderStatus)
 				admin.DELETE("/reviews/:id", productController.DeleteReview)
@@ -160,7 +177,15 @@ func main() {
 		}
 	}
 
-	srv := &http.Server{Addr: cfg.GetServerAddress(), Handler: r}
+	srv := &http.Server{
+		Addr:              cfg.GetServerAddress(),
+		Handler:           r,
+		ReadHeaderTimeout: 5 * time.Second,
+		ReadTimeout:       15 * time.Second,
+		WriteTimeout:      30 * time.Second,
+		IdleTimeout:       60 * time.Second,
+		MaxHeaderBytes:    1 << 20,
+	}
 	go func() {
 		log.Printf("Server starting on %s", cfg.GetServerAddress())
 		if err := srv.ListenAndServe(); err != nil && err != http.ErrServerClosed {

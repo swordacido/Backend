@@ -71,6 +71,15 @@ func sanitizeString(s string) string {
 	return strings.TrimSpace(s)
 }
 
+func clampLen(s string, max int) string {
+	s = strings.TrimSpace(s)
+	runes := []rune(s)
+	if len(runes) > max {
+		return string(runes[:max])
+	}
+	return s
+}
+
 func clampInt(v, min, max int) int {
 	if v < min {
 		return min
@@ -80,3 +89,22 @@ func clampInt(v, min, max int) int {
 	}
 	return v
 }
+
+const (
+	MaxProductNameLen     = 120
+	MaxProductDescLen     = 2000
+	MaxCategoryLen        = 50
+	MaxImagesPerProduct   = 10
+	MaxProductsPerVendor  = 100
+	MaxOrderItems         = 20
+	MaxItemQuantity       = 99
+	MaxChatMessageLen     = 1000
+	MaxReviewCommentLen   = 500
+	MaxShippingAddressLen = 300
+	MaxOrderNotesLen      = 500
+	MaxUserNameLen        = 100
+	MaxUbicacionLen       = 120
+	MaxSearchLen          = 50
+	MaxProductPrice       = 1000000.0
+	MaxProductStock       = 100000
+)

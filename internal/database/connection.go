@@ -19,20 +19,16 @@ func Connect(mongoURI string) error {
 	defer cancel()
 
 	clientOptions := options.Client().ApplyURI(mongoURI)
-
 	client, err := mongo.Connect(ctx, clientOptions)
 	if err != nil {
 		return fmt.Errorf("failed to connect to MongoDB: %w", err)
 	}
-
-	err = client.Ping(ctx, nil)
-	if err != nil {
+	if err = client.Ping(ctx, nil); err != nil {
 		return fmt.Errorf("failed to ping MongoDB: %w", err)
 	}
 
 	Client = client
 	DB = client.Database("huasteca")
-
 	log.Println("Connected to MongoDB")
 	return nil
 }
@@ -42,7 +38,7 @@ func GetCollection(name string) *mongo.Collection {
 }
 
 func CreateIndexes() error {
-	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 
 	if _, err := GetCollection("users").Indexes().CreateOne(ctx, mongo.IndexModel{
@@ -50,6 +46,22 @@ func CreateIndexes() error {
 		Options: options.Index().SetUnique(true),
 	}); err != nil {
 		return fmt.Errorf("failed to create users email index: %w", err)
+	}
+
+	sessionSpecs := []struct {
+		col   string
+		model mongo.IndexModel
+	}{
+		{"sessions", mongo.IndexModel{Keys: bson.D{{Key: "refresh_hash", Value: 1}}, Options: options.Index().SetUnique(true)}},
+		{"sessions", mongo.IndexModel{Keys: bson.D{{Key: "used_hashes", Value: 1}}}},
+		{"sessions", mongo.IndexModel{Keys: bson.D{{Key: "user_id", Value: 1}}}},
+		{"sessions", mongo.IndexModel{Keys: bson.D{{Key: "expires_at", Value: 1}}, Options: options.Index().SetExpireAfterSeconds(0)}},
+		{"login_attempts", mongo.IndexModel{Keys: bson.D{{Key: "expires_at", Value: 1}}, Options: options.Index().SetExpireAfterSeconds(0)}},
+	}
+	for _, s := range sessionSpecs {
+		if _, err := GetCollection(s.col).Indexes().CreateOne(ctx, s.model); err != nil {
+			log.Printf("Warning: failed to create index on %s: %v", s.col, err)
+		}
 	}
 
 	productIndexes := []mongo.IndexModel{

@@ -315,11 +315,19 @@ func (cc *ChatController) SendConversationMessage(c *gin.Context) {
 	if !ok {
 		return
 	}
-	var req struct{ Text string `json:"text"` }
-	if err := c.ShouldBindJSON(&req); err != nil || strings.TrimSpace(req.Text) == "" {
+	var req struct {
+		Text string `json:"text"`
+	}
+	if err := c.ShouldBindJSON(&req); err != nil {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "Message cannot be empty"})
 		return
 	}
+	text := clampLen(req.Text, MaxChatMessageLen)
+	if strings.TrimSpace(text) == "" {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "Message cannot be empty"})
+		return
+	}
+	req.Text = text
 	ctx, cancel := chatCtx(c)
 	defer cancel()
 	var conv models.Conversation
@@ -398,7 +406,9 @@ func (cc *ChatController) UnreadCount(c *gin.Context) {
 	totalUnread := int64(0)
 	if err == nil {
 		defer cur.Close(ctx)
-		var res []struct{ Total int64 `bson:"total"` }
+		var res []struct {
+			Total int64 `bson:"total"`
+		}
 		if cur.All(ctx, &res) == nil && len(res) > 0 {
 			totalUnread = res[0].Total
 		}
@@ -460,11 +470,19 @@ func (cc *ChatController) SendMessage(c *gin.Context) {
 		c.JSON(http.StatusForbidden, gin.H{"error": "Admins can only reply"})
 		return
 	}
-	var req struct{ Text string `json:"text"` }
-	if err := c.ShouldBindJSON(&req); err != nil || strings.TrimSpace(req.Text) == "" {
+	var req struct {
+		Text string `json:"text"`
+	}
+	if err := c.ShouldBindJSON(&req); err != nil {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "Invalid message"})
 		return
 	}
+	text := clampLen(req.Text, MaxChatMessageLen)
+	if strings.TrimSpace(text) == "" {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "Invalid message"})
+		return
+	}
+	req.Text = text
 	ctx, cancel := chatCtx(c)
 	defer cancel()
 	var user models.User
@@ -499,11 +517,19 @@ func (cc *ChatController) ReplyMessage(c *gin.Context) {
 	if !ok {
 		return
 	}
-	var req struct{ Text string `json:"text"` }
-	if err := c.ShouldBindJSON(&req); err != nil || strings.TrimSpace(req.Text) == "" {
+	var req struct {
+		Text string `json:"text"`
+	}
+	if err := c.ShouldBindJSON(&req); err != nil {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "Invalid reply"})
 		return
 	}
+	text := clampLen(req.Text, MaxChatMessageLen)
+	if strings.TrimSpace(text) == "" {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "Invalid reply"})
+		return
+	}
+	req.Text = text
 	ctx, cancel := chatCtx(c)
 	defer cancel()
 	var target models.ChatMessage

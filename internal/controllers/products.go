@@ -75,6 +75,9 @@ func normalizeImages(c *gin.Context, imagenURL string, imagenes []string) (strin
 		}
 		seen[img] = true
 		clean = append(clean, img)
+		if len(clean) >= MaxImagesPerProduct {
+			break
+		}
 	}
 	imagenURL = strings.TrimSpace(relativeURL(c, imagenURL))
 	if len(clean) == 0 && imagenURL != "" {
@@ -82,6 +85,9 @@ func normalizeImages(c *gin.Context, imagenURL string, imagenes []string) (strin
 	}
 	if imagenURL == "" && len(clean) > 0 {
 		imagenURL = clean[0]
+	}
+	if len(clean) > MaxImagesPerProduct {
+		clean = clean[:MaxImagesPerProduct]
 	}
 	return imagenURL, clean
 }
@@ -98,13 +104,16 @@ func (pc *ProductController) GetProducts(c *gin.Context) {
 	}}
 	and := []bson.M{activeFilter}
 	if search != "" {
+		search = clampLen(search, MaxSearchLen)
+		escaped := regexpQuote(search)
 		and = append(and, bson.M{"$or": bson.A{
-			bson.M{"nombre": bson.M{"$regex": search, "$options": "i"}},
-			bson.M{"descripcion": bson.M{"$regex": search, "$options": "i"}},
-			bson.M{"categoria": bson.M{"$regex": search, "$options": "i"}},
+			bson.M{"nombre": bson.M{"$regex": escaped, "$options": "i"}},
+			bson.M{"descripcion": bson.M{"$regex": escaped, "$options": "i"}},
+			bson.M{"categoria": bson.M{"$regex": escaped, "$options": "i"}},
 		}})
 	}
 	if categoria != "" {
+		categoria = clampLen(categoria, MaxCategoryLen)
 		and = append(and, bson.M{"categoria": bson.M{"$regex": "^" + regexpQuote(categoria) + "$", "$options": "i"}})
 	}
 	if len(and) > 0 {
@@ -260,15 +269,33 @@ func (pc *ProductController) CreateProduct(c *gin.Context) {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "Invalid request body"})
 		return
 	}
-	input.Nombre = strings.TrimSpace(input.Nombre)
-	input.Descripcion = strings.TrimSpace(input.Descripcion)
-	input.Categoria = strings.TrimSpace(input.Categoria)
-	if input.Nombre == "" || input.Precio <= 0 || input.Stock < 0 {
-		c.JSON(http.StatusBadRequest, gin.H{"error": "Nombre, precio > 0 y stock >= 0 son requeridos"})
+	input.Nombre = clampLen(input.Nombre, MaxProductNameLen)
+	input.Descripcion = clampLen(input.Descripcion, MaxProductDescLen)
+	input.Categoria = clampLen(input.Categoria, MaxCategoryLen)
+	if input.Nombre == "" || input.Precio <= 0 || input.Precio > MaxProductPrice || input.Stock < 0 || input.Stock > MaxProductStock {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "Datos de producto inválidos"})
 		return
 	}
 	if input.Categoria == "" {
 		input.Categoria = "Artesanías"
+	}
+	if len(input.Imagenes) > MaxImagesPerProduct {
+		c.JSON(http.StatusBadRequest, gin.H{"error": fmt.Sprintf("Máximo %d imágenes por producto", MaxImagesPerProduct)})
+		return
+	}
+
+	vendorID := userID.(primitive.ObjectID)
+	ctx, cancel := context.WithTimeout(c.Request.Context(), 10*time.Second)
+	defer cancel()
+
+	count, err := database.GetCollection("products").CountDocuments(ctx, bson.M{"vendedor_id": vendorID})
+	if err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "Failed to validate product limit"})
+		return
+	}
+	if count >= MaxProductsPerVendor {
+		c.JSON(http.StatusBadRequest, gin.H{"error": fmt.Sprintf("Límite alcanzado: máximo %d productos por vendedor", MaxProductsPerVendor)})
+		return
 	}
 
 	imagenURL, imagenes := normalizeImages(c, input.ImagenURL, input.Imagenes)
@@ -287,14 +314,12 @@ func (pc *ProductController) CreateProduct(c *gin.Context) {
 		Categoria:   input.Categoria,
 		ImagenURL:   imagenURL,
 		Imagenes:    imagenes,
-		VendedorID:  userID.(primitive.ObjectID),
+		VendedorID:  vendorID,
 		Activo:      activo,
 		CreatedAt:   now,
 		UpdatedAt:   now,
 	}
 
-	ctx, cancel := context.WithTimeout(c.Request.Context(), 10*time.Second)
-	defer cancel()
 	if _, err := database.GetCollection("products").InsertOne(ctx, newProduct); err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "Failed to create product"})
 		return
@@ -336,21 +361,34 @@ func (pc *ProductController) UpdateProduct(c *gin.Context) {
 		return
 	}
 
+	if len(input.Imagenes) > MaxImagesPerProduct {
+		c.JSON(http.StatusBadRequest, gin.H{"error": fmt.Sprintf("Máximo %d imágenes por producto", MaxImagesPerProduct)})
+		return
+	}
+
 	set := bson.M{"updated_at": time.Now()}
 	if strings.TrimSpace(input.Nombre) != "" {
-		set["nombre"] = strings.TrimSpace(input.Nombre)
+		set["nombre"] = clampLen(input.Nombre, MaxProductNameLen)
 	}
 	if input.Descripcion != "" || c.Request.ContentLength > 0 {
-		set["descripcion"] = strings.TrimSpace(input.Descripcion)
+		set["descripcion"] = clampLen(input.Descripcion, MaxProductDescLen)
 	}
 	if input.Precio > 0 {
+		if input.Precio > MaxProductPrice {
+			c.JSON(http.StatusBadRequest, gin.H{"error": "Precio inválido"})
+			return
+		}
 		set["precio"] = math.Round(input.Precio*100) / 100
 	}
 	if input.Stock >= 0 && (input.Stock != 0 || c.Request.ContentLength > 0) {
+		if input.Stock > MaxProductStock {
+			c.JSON(http.StatusBadRequest, gin.H{"error": "Stock inválido"})
+			return
+		}
 		set["stock"] = input.Stock
 	}
 	if strings.TrimSpace(input.Categoria) != "" {
-		set["categoria"] = strings.TrimSpace(input.Categoria)
+		set["categoria"] = clampLen(input.Categoria, MaxCategoryLen)
 	}
 	if input.Activo != nil {
 		set["activo"] = *input.Activo
@@ -364,8 +402,18 @@ func (pc *ProductController) UpdateProduct(c *gin.Context) {
 		set["imagenes"] = imagenes
 	}
 
-	if _, err := col.UpdateOne(ctx, bson.M{"_id": productID}, bson.M{"$set": set}); err != nil {
+	filter := bson.M{"_id": productID}
+	if userRole != models.RoleADMIN {
+		filter["vendedor_id"] = userID.(primitive.ObjectID)
+	}
+
+	result, err := col.UpdateOne(ctx, filter, bson.M{"$set": set})
+	if err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "Failed to update product"})
+		return
+	}
+	if result.MatchedCount == 0 {
+		c.JSON(http.StatusNotFound, gin.H{"error": "Product not found"})
 		return
 	}
 	c.JSON(http.StatusOK, gin.H{"message": "Product updated"})
@@ -386,20 +434,26 @@ func (pc *ProductController) DeleteProduct(c *gin.Context) {
 	defer cancel()
 	col := database.GetCollection("products")
 
-	var existing models.Product
-	if err := col.FindOne(ctx, bson.M{"_id": productID}).Decode(&existing); err != nil {
-		c.JSON(http.StatusNotFound, gin.H{"error": "Product not found"})
-		return
-	}
 	roleVal, _ := c.Get("role")
 	userRole, _ := roleVal.(models.Role)
-	if userRole != models.RoleADMIN && existing.VendedorID != userID.(primitive.ObjectID) {
-		c.JSON(http.StatusForbidden, gin.H{"error": "Not authorized to delete this product"})
-		return
+
+	filter := bson.M{"_id": productID}
+	if userRole != models.RoleADMIN {
+		filter["vendedor_id"] = userID.(primitive.ObjectID)
 	}
 
-	if _, err := col.DeleteOne(ctx, bson.M{"_id": productID}); err != nil {
+	result, err := col.DeleteOne(ctx, filter)
+	if err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "Failed to delete product"})
+		return
+	}
+	if result.DeletedCount == 0 {
+		// Diferenciar 404 vs 403 sin consulta extra costosa en el camino feliz
+		if err := col.FindOne(ctx, bson.M{"_id": productID}).Err(); err == mongo.ErrNoDocuments {
+			c.JSON(http.StatusNotFound, gin.H{"error": "Product not found"})
+		} else {
+			c.JSON(http.StatusForbidden, gin.H{"error": "Not authorized to delete this product"})
+		}
 		return
 	}
 	c.JSON(http.StatusOK, gin.H{"message": "Product deleted"})
@@ -418,27 +472,38 @@ func (pc *ProductController) UploadImage(c *gin.Context) {
 		return
 	}
 
-	file, header, err := c.Request.FormFile("image")
+	c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, 5<<20) // 5MB
+
+	file, _, err := c.Request.FormFile("image")
 	if err != nil {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "No image file provided"})
 		return
 	}
 	defer file.Close()
 
-	if header.Size > 5*1024*1024 {
-		c.JSON(http.StatusBadRequest, gin.H{"error": "File too large (max 5MB)"})
+	buf := make([]byte, 512)
+	n, err := file.Read(buf)
+	if err != nil && err != io.EOF {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "Invalid image"})
 		return
 	}
-	contentType := header.Header.Get("Content-Type")
-	if !strings.HasPrefix(contentType, "image/") {
-		c.JSON(http.StatusBadRequest, gin.H{"error": "Only image files are allowed"})
+	detectedType := http.DetectContentType(buf[:n])
+	allowed := map[string]string{
+		"image/jpeg": ".jpg",
+		"image/png":  ".png",
+		"image/webp": ".webp",
+		"image/gif":  ".gif",
+	}
+	ext, ok := allowed[detectedType]
+	if !ok {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "Only JPG, PNG, WEBP or GIF images are allowed"})
+		return
+	}
+	if _, err := file.Seek(0, io.SeekStart); err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "Invalid image"})
 		return
 	}
 
-	ext := strings.ToLower(filepath.Ext(header.Filename))
-	if ext == "" {
-		ext = ".jpg"
-	}
 	filename := fmt.Sprintf("prod_%s_%d%s", userID.(primitive.ObjectID).Hex()[:8], time.Now().UnixNano(), ext)
 	uploadDir := "./public/uploads"
 	if err := os.MkdirAll(uploadDir, 0755); err != nil {
@@ -451,13 +516,20 @@ func (pc *ProductController) UploadImage(c *gin.Context) {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "Failed to save file"})
 		return
 	}
-	defer out.Close()
 	if _, err := io.Copy(out, file); err != nil {
+		out.Close()
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "Failed to save file"})
 		return
 	}
-	if _, err := file.Seek(0, io.SeekStart); err == nil {
-		_ = saveUpload(c.Request.Context(), filename, file, contentType)
+	out.Close()
+
+	if _, err := file.Seek(0, io.SeekStart); err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "Failed to read image"})
+		return
+	}
+	if err := saveUpload(c.Request.Context(), filename, file, detectedType); err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "Failed to store upload"})
+		return
 	}
 
 	c.JSON(http.StatusOK, gin.H{"url": "/uploads/" + filename})
@@ -547,7 +619,7 @@ func (pc *ProductController) CreateReview(c *gin.Context) {
 		return
 	}
 	req.Rating = clampInt(req.Rating, 1, 5)
-	comment := sanitizeString(req.Comment)
+	comment := clampLen(req.Comment, MaxReviewCommentLen)
 	if comment == "" {
 		comment = "Sin comentario"
 	}
