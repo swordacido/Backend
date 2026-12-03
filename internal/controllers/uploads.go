@@ -76,6 +76,7 @@ func ServeUpload(c *gin.Context) {
 				}
 			}
 			c.Header("X-Content-Type-Options", "nosniff")
+			c.Header("Cache-Control", "public, max-age=86400, stale-while-revalidate=604800")
 			c.DataFromReader(http.StatusOK, file.Length, uploadContentType(filename, stored), stream, nil)
 			return
 		}
@@ -88,5 +89,6 @@ func ServeUpload(c *gin.Context) {
 		return
 	}
 	c.Header("X-Content-Type-Options", "nosniff")
+	c.Header("Cache-Control", "public, max-age=86400, stale-while-revalidate=604800")
 	http.ServeFile(c.Writer, c.Request, localPath)
 }

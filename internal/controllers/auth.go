@@ -536,5 +536,5 @@ func (ac *AuthController) UploadProfileImage(c *gin.Context) {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "Failed to update profile picture"})
 		return
 	}
-	c.JSON(http.StatusOK, gin.H{"url": absoluteURL(c, relativePath), "message": "Profile picture updated"})
+	c.JSON(http.StatusOK, gin.H{"url": relativePath, "message": "Profile picture updated"})
 }

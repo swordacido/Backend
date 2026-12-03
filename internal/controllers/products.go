@@ -41,13 +41,23 @@ func absoluteURL(c *gin.Context, path string) string {
 	if path == "" || path[0] != '/' {
 		return path
 	}
+	// Keep upload paths relative so Vercel/local proxy can serve them same-origin.
+	if strings.HasPrefix(path, "/uploads/") {
+		return path
+	}
 	return requestScheme(c) + "://" + c.Request.Host + path
 }
 
 func relativeURL(c *gin.Context, value string) string {
+	if value == "" {
+		return value
+	}
 	prefix := requestScheme(c) + "://" + c.Request.Host
 	if strings.HasPrefix(value, prefix+"/") {
 		return strings.TrimPrefix(value, prefix)
+	}
+	if idx := strings.Index(value, "/uploads/"); idx >= 0 {
+		return value[idx:]
 	}
 	return value
 }
