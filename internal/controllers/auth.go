@@ -17,7 +17,6 @@ import (
 	"time"
 
 	"github.com/gin-gonic/gin"
-	"github.com/golang-jwt/jwt/v5"
 	"go.mongodb.org/mongo-driver/bson"
 	"go.mongodb.org/mongo-driver/bson/primitive"
 	"go.mongodb.org/mongo-driver/mongo"
@@ -25,7 +24,6 @@ import (
 
 	"huasteca-backend/internal/config"
 	"huasteca-backend/internal/database"
-	"huasteca-backend/internal/middleware"
 	"huasteca-backend/internal/models"
 	"huasteca-backend/internal/security"
 )
@@ -42,7 +40,20 @@ type GoogleAuthRequest struct {
 	AccessToken string `json:"access_token" binding:"required"`
 }
 
-var googleHTTPClient = &http.Client{Timeout: 5 * time.Second}
+type PasswordAuthRequest struct {
+	Email    string `json:"email" binding:"required"`
+	Password string `json:"password" binding:"required"`
+	Name     string `json:"name"`
+}
+
+var (
+	googleHTTPClient     = &http.Client{Timeout: 5 * time.Second}
+	errEmailNotVerified  = errors.New("email not verified")
+)
+
+func normalizeEmail(email string) string { return strings.ToLower(strings.TrimSpace(email)) }
+func validPassword(p string) bool        { return len(p) >= 8 && len(p) <= 72 }
+func validEmail(email string) bool        { _, err := mail.ParseAddress(email); return err == nil }
 
 func tooManyRequests(c *gin.Context, wait time.Duration) {
 	secs := int(wait.Seconds()) + 1
@@ -50,10 +61,20 @@ func tooManyRequests(c *gin.Context, wait time.Duration) {
 	c.JSON(http.StatusTooManyRequests, gin.H{
 		"error":               "Too many failed attempts. Try again later.",
 		"retry_after_seconds": secs,
+		"code":                "rate_limited",
 	})
 }
 
-
+func googleEmailVerified(payload map[string]interface{}) bool {
+	switch v := payload["email_verified"].(type) {
+	case bool:
+		return v
+	case string:
+		return strings.EqualFold(v, "true")
+	default:
+		return false
+	}
+}
 
 func validateGoogleAccessToken(accessToken string, clientID string) (map[string]interface{}, error) {
 	endpoint := "https://oauth2.googleapis.com/tokeninfo?access_token=" + url.QueryEscape(accessToken)
@@ -75,31 +96,30 @@ func validateGoogleAccessToken(accessToken string, clientID string) (map[string]
 	if aud, _ := result["aud"].(string); aud != clientID {
 		return nil, fmt.Errorf("audience mismatch")
 	}
+	if !googleEmailVerified(result) {
+		return nil, errEmailNotVerified
+	}
 	return result, nil
 }
 
-func generateLegacyJWT(userID string, role string, jwtKey []byte) (string, error) {
-	claims := middleware.Claims{
-		UserID: userID,
-		Role:   role,
-		RegisteredClaims: jwt.RegisteredClaims{
-			ExpiresAt: jwt.NewNumericDate(time.Now().Add(24 * time.Hour)),
-			IssuedAt:  jwt.NewNumericDate(time.Now()),
-		},
+func isUserBanned(u *models.User) (bool, string) {
+	if u == nil {
+		return false, ""
 	}
-	token := jwt.NewWithClaims(jwt.SigningMethodHS256, claims)
-	return token.SignedString(jwtKey)
+	if u.BanType == models.BanPermanent {
+		return true, "Account permanently banned"
+	}
+	if u.BanType == models.BanTemporary && u.BannedUntil != nil {
+		if time.Now().Before(*u.BannedUntil) {
+			return true, "Account temporarily banned until " + u.BannedUntil.Format(time.RFC3339)
+		}
+		return false, ""
+	}
+	if u.Disabled && u.BanType == "" {
+		return true, "Account disabled"
+	}
+	return false, ""
 }
-
-type PasswordAuthRequest struct {
-	Email    string `json:"email" binding:"required"`
-	Password string `json:"password" binding:"required"`
-	Name     string `json:"name"`
-}
-
-func normalizeEmail(email string) string { return strings.ToLower(strings.TrimSpace(email)) }
-func validPassword(p string) bool { return len(p) >= 8 && len(p) <= 72 }
-func validEmail(email string) bool { _, err := mail.ParseAddress(email); return err == nil }
 
 func (ac *AuthController) Register(c *gin.Context) {
 	var req PasswordAuthRequest
@@ -109,18 +129,31 @@ func (ac *AuthController) Register(c *gin.Context) {
 	}
 	req.Email = normalizeEmail(req.Email)
 	req.Name = clampLen(strings.TrimSpace(req.Name), MaxUserNameLen)
-	if !validEmail(req.Email) { c.JSON(http.StatusBadRequest, gin.H{"error": "Correo inválido"}); return }
-	if !validPassword(req.Password) { c.JSON(http.StatusBadRequest, gin.H{"error": "La contraseña debe tener entre 8 y 72 caracteres"}); return }
-	if req.Name == "" { c.JSON(http.StatusBadRequest, gin.H{"error": "El nombre es requerido"}); return }
+	if !validEmail(req.Email) {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "Correo inválido"})
+		return
+	}
+	if !validPassword(req.Password) {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "La contraseña debe tener entre 8 y 72 caracteres"})
+		return
+	}
+	if req.Name == "" {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "El nombre es requerido"})
+		return
+	}
 
 	ctx := c.Request.Context()
 	ipKey := "register:ip:" + c.ClientIP()
-	if locked, wait := security.IsLocked(ctx, ipKey); locked { tooManyRequests(c, wait); return }
+	if locked, wait := security.IsLocked(ctx, ipKey); locked {
+		tooManyRequests(c, wait)
+		return
+	}
 
 	users := database.GetCollection("users")
 	var existing models.User
 	err := users.FindOne(ctx, bson.M{"email": req.Email}).Decode(&existing)
 	if err == nil {
+		security.RegisterFailure(ctx, ipKey, security.IPLockout)
 		if existing.PasswordHash == "" {
 			c.JSON(http.StatusConflict, gin.H{"error": "Esta cuenta usa Google. Inicia con Google o configura una contraseña."})
 			return
@@ -134,17 +167,27 @@ func (ac *AuthController) Register(c *gin.Context) {
 	}
 
 	hash, err := bcrypt.GenerateFromPassword([]byte(req.Password), bcrypt.DefaultCost)
-	if err != nil { c.JSON(http.StatusInternalServerError, gin.H{"error": "No se pudo crear la cuenta"}); return }
+	if err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "No se pudo crear la cuenta"})
+		return
+	}
 
 	now := time.Now()
 	user := models.User{
-		ID: primitive.NewObjectID(), Email: req.Email, Name: req.Name, Role: models.RoleCLIENTE,
-		PasswordHash: string(hash), EmailVerified: true, CreatedAt: now, UpdatedAt: now,
+		ID:            primitive.NewObjectID(),
+		Email:         req.Email,
+		Name:          req.Name,
+		Role:          models.RoleCLIENTE,
+		PasswordHash:  string(hash),
+		EmailVerified: true,
+		CreatedAt:     now,
+		UpdatedAt:     now,
 	}
 	if _, err := users.InsertOne(ctx, user); err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "No se pudo crear la cuenta"})
 		return
 	}
+	security.ResetFailures(ctx, ipKey)
 	ac.loginOrChallenge(c, &user)
 }
 
@@ -158,8 +201,14 @@ func (ac *AuthController) Login(c *gin.Context) {
 	ctx := c.Request.Context()
 	ipKey := "login:ip:" + c.ClientIP()
 	emailKey := "login:email:" + req.Email
-	if locked, wait := security.IsLocked(ctx, ipKey); locked { tooManyRequests(c, wait); return }
-	if locked, wait := security.IsLocked(ctx, emailKey); locked { tooManyRequests(c, wait); return }
+	if locked, wait := security.IsLocked(ctx, ipKey); locked {
+		tooManyRequests(c, wait)
+		return
+	}
+	if locked, wait := security.IsLocked(ctx, emailKey); locked {
+		tooManyRequests(c, wait)
+		return
+	}
 
 	users := database.GetCollection("users")
 	var user models.User
@@ -202,11 +251,16 @@ func (ac *AuthController) GoogleAuth(c *gin.Context) {
 	payload, err := validateGoogleAccessToken(req.AccessToken, ac.cfg.GetGoogleClientID())
 	if err != nil {
 		security.RegisterFailure(ctx, ipKey, security.IPLockout)
+		if errors.Is(err, errEmailNotVerified) {
+			c.JSON(http.StatusForbidden, gin.H{"error": "Google email is not verified", "code": "email_not_verified"})
+			return
+		}
 		c.JSON(http.StatusUnauthorized, gin.H{"error": "Invalid Google token"})
 		return
 	}
 
 	email, _ := payload["email"].(string)
+	email = normalizeEmail(email)
 	if email == "" {
 		c.JSON(http.StatusUnauthorized, gin.H{"error": "Google token without email"})
 		return
@@ -220,8 +274,27 @@ func (ac *AuthController) GoogleAuth(c *gin.Context) {
 	err = usersCollection.FindOne(ctx, bson.M{"email": email}).Decode(&user)
 	switch {
 	case err == nil:
+		update := bson.M{"updated_at": time.Now()}
+		if !user.EmailVerified {
+			update["email_verified"] = true
+			user.EmailVerified = true
+		}
+		if sub != "" && user.GoogleID == "" {
+			update["google_id"] = sub
+			user.GoogleID = sub
+		}
+		if pictureURL != "" && user.PictureURL == "" {
+			update["picture_url"] = pictureURL
+			user.PictureURL = pictureURL
+		}
+		if name != "" && user.Name == "" {
+			update["name"] = name
+			user.Name = name
+		}
+		_, _ = usersCollection.UpdateOne(ctx, bson.M{"_id": user.ID}, bson.M{"$set": update})
 		log.Printf("[LOGIN] email=%s role=%s", email, user.Role)
 	case errors.Is(err, mongo.ErrNoDocuments):
+		now := time.Now()
 		user = models.User{
 			ID:            primitive.NewObjectID(),
 			Email:         email,
@@ -230,8 +303,8 @@ func (ac *AuthController) GoogleAuth(c *gin.Context) {
 			Role:          models.RoleCLIENTE,
 			GoogleID:      sub,
 			EmailVerified: true,
-			CreatedAt:     time.Now(),
-			UpdatedAt:     time.Now(),
+			CreatedAt:     now,
+			UpdatedAt:     now,
 		}
 		if _, err := usersCollection.InsertOne(ctx, user); err != nil {
 			log.Printf("[ERROR] Failed to create user: email=%s error=%v", email, err)
@@ -244,24 +317,8 @@ func (ac *AuthController) GoogleAuth(c *gin.Context) {
 		return
 	}
 
+	security.ResetFailures(ctx, ipKey)
 	ac.loginOrChallenge(c, &user)
-}
-
-func isUserBanned(u *models.User) (bool, string) {
-	if u == nil { return false, "" }
-	if u.BanType == models.BanPermanent {
-		return true, "Account permanently banned"
-	}
-	if u.BanType == models.BanTemporary && u.BannedUntil != nil {
-		if time.Now().Before(*u.BannedUntil) {
-			return true, "Account temporarily banned until " + u.BannedUntil.Format(time.RFC3339)
-		}
-		return false, "" // expired temp ban
-	}
-	if u.Disabled && u.BanType == "" {
-		return true, "Account disabled"
-	}
-	return false, ""
 }
 
 func (ac *AuthController) loginOrChallenge(c *gin.Context, user *models.User) {
@@ -270,7 +327,7 @@ func (ac *AuthController) loginOrChallenge(c *gin.Context, user *models.User) {
 		return
 	}
 	if user.Disabled {
-		c.JSON(http.StatusForbidden, gin.H{"error": "Account disabled"})
+		c.JSON(http.StatusForbidden, gin.H{"error": "Account disabled", "code": "account_banned"})
 		return
 	}
 	if user.TOTPEnabled {
@@ -286,22 +343,28 @@ func (ac *AuthController) loginOrChallenge(c *gin.Context, user *models.User) {
 }
 
 func (ac *AuthController) issueTokens(c *gin.Context, user *models.User) {
-	u := *user
-	u.PictureURL = absoluteURL(c, u.PictureURL)
-	hasPassword := u.PasswordHash != ""
 	session, refresh, err := security.CreateSession(c.Request.Context(), user.ID, c.ClientIP(), c.Request.UserAgent())
 	if err != nil {
-		token, jerr := generateLegacyJWT(user.ID.Hex(), string(user.Role), ac.cfg.GetJWTKey())
-		if jerr != nil { c.JSON(http.StatusInternalServerError, gin.H{"error": "Failed to generate token"}); return }
-		c.JSON(http.StatusOK, gin.H{"token": token, "user": u, "has_password": hasPassword})
+		log.Printf("[AUTH] failed to create session: %v", err)
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "Failed to create session"})
 		return
 	}
 	access, err := security.NewAccessToken(ac.cfg.GetJWTKey(), user.ID.Hex(), session.ID.Hex())
-	if err != nil { c.JSON(http.StatusInternalServerError, gin.H{"error": "Failed to generate token"}); return }
+	if err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "Failed to generate token"})
+		return
+	}
+
+	u := *user
+	u.PictureURL = absoluteURL(c, u.PictureURL)
 	c.JSON(http.StatusOK, gin.H{
-		"token": access, "access_token": access, "refresh_token": refresh,
-		"token_type": "Bearer", "expires_in": int(security.AccessTokenTTL.Seconds()),
-		"user": u, "has_password": hasPassword,
+		"token":         access,
+		"access_token":  access,
+		"refresh_token": refresh,
+		"token_type":    "Bearer",
+		"expires_in":    int(security.AccessTokenTTL.Seconds()),
+		"user":          u,
+		"has_password":  u.PasswordHash != "",
 	})
 }
 
@@ -319,6 +382,7 @@ func (ac *AuthController) Refresh(c *gin.Context) {
 		tooManyRequests(c, wait)
 		return
 	}
+
 	session, newRefresh, err := security.RotateSession(ctx, req.RefreshToken)
 	if err != nil {
 		security.RegisterFailure(ctx, ipKey, security.IPLockout)
@@ -327,26 +391,31 @@ func (ac *AuthController) Refresh(c *gin.Context) {
 			c.JSON(http.StatusUnauthorized, gin.H{"error": "Session revoked", "code": "refresh_reuse"})
 			return
 		}
-		c.JSON(http.StatusUnauthorized, gin.H{"error": "Invalid refresh token"})
+		c.JSON(http.StatusUnauthorized, gin.H{"error": "Invalid refresh token", "code": "invalid_refresh"})
 		return
 	}
+
 	var user models.User
 	if err := database.GetCollection("users").FindOne(ctx, bson.M{"_id": session.UserID}).Decode(&user); err != nil {
-		security.RevokeSession(ctx, session.ID, session.UserID, "user_unavailable")
+		_ = security.RevokeSession(ctx, session.ID, session.UserID, "user_unavailable")
 		c.JSON(http.StatusUnauthorized, gin.H{"error": "User not available"})
 		return
 	}
 	if banned, msg := isUserBanned(&user); banned || user.Disabled {
-		security.RevokeSession(ctx, session.ID, session.UserID, "user_banned")
-		if msg == "" { msg = "User not available" }
+		_ = security.RevokeSession(ctx, session.ID, session.UserID, "user_banned")
+		if msg == "" {
+			msg = "User not available"
+		}
 		c.JSON(http.StatusUnauthorized, gin.H{"error": msg, "code": "account_banned"})
 		return
 	}
+
 	access, err := security.NewAccessToken(ac.cfg.GetJWTKey(), user.ID.Hex(), session.ID.Hex())
 	if err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "Failed to generate token"})
 		return
 	}
+	security.ResetFailures(ctx, ipKey)
 	c.JSON(http.StatusOK, gin.H{
 		"token":         access,
 		"access_token":  access,
@@ -422,11 +491,12 @@ func (ac *AuthController) UpdateProfile(c *gin.Context) {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "Invalid picture URL"})
 		return
 	}
+
 	updateFields := bson.M{"updated_at": time.Now()}
 	if req.Name != "" {
 		updateFields["name"] = req.Name
 	}
-	if req.PictureURL != "" {
+	if pic != "" {
 		updateFields["picture_url"] = pic
 	}
 	updateFields["ubicacion"] = req.Ubicacion
@@ -443,7 +513,6 @@ func (ac *AuthController) UpdateProfile(c *gin.Context) {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "Failed to load updated profile"})
 		return
 	}
-	updatedUser.PictureURL = absoluteURL(c, updatedUser.PictureURL)
 	c.JSON(http.StatusOK, userPayload(c, updatedUser))
 }
 
@@ -487,6 +556,7 @@ func (ac *AuthController) UploadProfileImage(c *gin.Context) {
 		return
 	}
 	defer file.Close()
+
 	buf := make([]byte, 512)
 	n, err := file.Read(buf)
 	if err != nil && err != io.EOF {
@@ -504,6 +574,7 @@ func (ac *AuthController) UploadProfileImage(c *gin.Context) {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "Invalid image"})
 		return
 	}
+
 	filename := fmt.Sprintf("profile_%d_%s%s", time.Now().Unix(), userID.(primitive.ObjectID).Hex(), ext)
 	if err := os.MkdirAll("./public/uploads", 0755); err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "Failed to create upload directory"})
@@ -528,6 +599,7 @@ func (ac *AuthController) UploadProfileImage(c *gin.Context) {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "Failed to store upload"})
 		return
 	}
+
 	relativePath := "/uploads/" + filename
 	ctx, cancel := context.WithTimeout(c.Request.Context(), 10*time.Second)
 	defer cancel()

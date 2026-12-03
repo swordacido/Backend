@@ -7,7 +7,6 @@ import (
 	"time"
 
 	"github.com/gin-gonic/gin"
-	"github.com/golang-jwt/jwt/v5"
 	"go.mongodb.org/mongo-driver/bson"
 	"go.mongodb.org/mongo-driver/bson/primitive"
 
@@ -16,12 +15,7 @@ import (
 	"huasteca-backend/internal/security"
 )
 
-type Claims struct {
-	UserID string `json:"user_id"`
-	Role   string `json:"role"`
-	jwt.RegisteredClaims
-}
-
+// AuthMiddleware valida access tokens de sesión. No acepta JWTs legacy sin session_id.
 func AuthMiddleware(jwtSecret string) gin.HandlerFunc {
 	secret := []byte(jwtSecret)
 	return func(c *gin.Context) {
@@ -38,78 +32,51 @@ func AuthMiddleware(jwtSecret string) gin.HandlerFunc {
 			return
 		}
 
-		// New session-based access tokens
-		if claims, err := security.ParseToken(secret, tokenString, security.PurposeAccess); err == nil && claims.SessionID != "" {
-			userID, err := primitive.ObjectIDFromHex(claims.UserID)
-			if err != nil {
-				c.JSON(http.StatusUnauthorized, gin.H{"error": "Invalid user ID"})
-				c.Abort()
-				return
-			}
-			sessionID, err := primitive.ObjectIDFromHex(claims.SessionID)
-			if err != nil {
-				c.JSON(http.StatusUnauthorized, gin.H{"error": "Invalid session"})
-				c.Abort()
-				return
-			}
-			ctx, cancel := context.WithTimeout(c.Request.Context(), 5*time.Second)
-			defer cancel()
-			session, err := security.GetActiveSession(ctx, sessionID)
-			if err != nil || session.UserID != userID {
-				c.JSON(http.StatusUnauthorized, gin.H{"error": "Session revoked or expired", "code": "session_revoked"})
-				c.Abort()
-				return
-			}
-			var user models.User
-			err = database.GetCollection("users").FindOne(ctx, bson.M{"_id": userID}).Decode(&user)
-			if err != nil {
-				c.JSON(http.StatusUnauthorized, gin.H{"error": "User not available"})
-				c.Abort()
-				return
-			}
-			banned := user.BanType == models.BanPermanent || (user.BanType == models.BanTemporary && user.BannedUntil != nil && time.Now().Before(*user.BannedUntil)) || (user.Disabled && user.BanType == "")
-			if banned {
-				c.JSON(http.StatusUnauthorized, gin.H{"error": "Account banned or disabled", "code": "account_banned"})
-				c.Abort()
-				return
-			}
-			c.Set("user_id", userID)
-			c.Set("session_id", sessionID)
-			c.Set("role", user.Role)
-			c.Next()
-			return
-		}
-
-		// Legacy JWT compatibility (role in claims, no session)
-		legacy := &Claims{}
-		token, err := jwt.ParseWithClaims(tokenString, legacy, func(token *jwt.Token) (interface{}, error) {
-			return secret, nil
-		})
-		if err != nil || !token.Valid {
-			c.JSON(http.StatusUnauthorized, gin.H{"error": "Invalid token"})
+		claims, err := security.ParseToken(secret, tokenString, security.PurposeAccess)
+		if err != nil || claims.SessionID == "" {
+			c.JSON(http.StatusUnauthorized, gin.H{"error": "Invalid or expired token", "code": "token_invalid"})
 			c.Abort()
 			return
 		}
-		userID, err := primitive.ObjectIDFromHex(legacy.UserID)
+
+		userID, err := primitive.ObjectIDFromHex(claims.UserID)
 		if err != nil {
 			c.JSON(http.StatusUnauthorized, gin.H{"error": "Invalid user ID"})
 			c.Abort()
 			return
 		}
-		ctx2, cancel2 := context.WithTimeout(c.Request.Context(), 5*time.Second)
-		defer cancel2()
+		sessionID, err := primitive.ObjectIDFromHex(claims.SessionID)
+		if err != nil {
+			c.JSON(http.StatusUnauthorized, gin.H{"error": "Invalid session"})
+			c.Abort()
+			return
+		}
+
+		ctx, cancel := context.WithTimeout(c.Request.Context(), 5*time.Second)
+		defer cancel()
+
+		session, err := security.GetActiveSession(ctx, sessionID)
+		if err != nil || session.UserID != userID {
+			c.JSON(http.StatusUnauthorized, gin.H{"error": "Session revoked or expired", "code": "session_revoked"})
+			c.Abort()
+			return
+		}
+
 		var user models.User
-		if err := database.GetCollection("users").FindOne(ctx2, bson.M{"_id": userID}).Decode(&user); err != nil {
+		if err := database.GetCollection("users").FindOne(ctx, bson.M{"_id": userID}).Decode(&user); err != nil {
 			c.JSON(http.StatusUnauthorized, gin.H{"error": "User not available"})
 			c.Abort()
 			return
 		}
-		if user.Disabled || user.BanType == models.BanPermanent || (user.BanType == models.BanTemporary && user.BannedUntil != nil && time.Now().Before(*user.BannedUntil)) {
+		banned := user.BanType == models.BanPermanent || (user.BanType == models.BanTemporary && user.BannedUntil != nil && time.Now().Before(*user.BannedUntil)) || (user.Disabled && user.BanType == "")
+		if banned {
 			c.JSON(http.StatusUnauthorized, gin.H{"error": "Account banned or disabled", "code": "account_banned"})
 			c.Abort()
 			return
 		}
+
 		c.Set("user_id", userID)
+		c.Set("session_id", sessionID)
 		c.Set("role", user.Role)
 		c.Next()
 	}
