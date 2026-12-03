@@ -42,7 +42,6 @@ type GoogleAuthRequest struct {
 	AccessToken string `json:"access_token" binding:"required"`
 }
 
-var errEmailNotVerified = errors.New("email not verified")
 var googleHTTPClient = &http.Client{Timeout: 5 * time.Second}
 
 func tooManyRequests(c *gin.Context, wait time.Duration) {
@@ -54,15 +53,7 @@ func tooManyRequests(c *gin.Context, wait time.Duration) {
 	})
 }
 
-func googleEmailVerified(payload map[string]interface{}) bool {
-	switch v := payload["email_verified"].(type) {
-	case bool:
-		return v
-	case string:
-		return v == "true"
-	}
-	return false
-}
+
 
 func validateGoogleAccessToken(accessToken string, clientID string) (map[string]interface{}, error) {
 	endpoint := "https://oauth2.googleapis.com/tokeninfo?access_token=" + url.QueryEscape(accessToken)
@@ -83,9 +74,6 @@ func validateGoogleAccessToken(accessToken string, clientID string) (map[string]
 	}
 	if aud, _ := result["aud"].(string); aud != clientID {
 		return nil, fmt.Errorf("audience mismatch")
-	}
-	if !googleEmailVerified(result) {
-		return nil, errEmailNotVerified
 	}
 	return result, nil
 }
@@ -214,10 +202,6 @@ func (ac *AuthController) GoogleAuth(c *gin.Context) {
 	payload, err := validateGoogleAccessToken(req.AccessToken, ac.cfg.GetGoogleClientID())
 	if err != nil {
 		security.RegisterFailure(ctx, ipKey, security.IPLockout)
-		if errors.Is(err, errEmailNotVerified) {
-			c.JSON(http.StatusForbidden, gin.H{"error": "Google email is not verified"})
-			return
-		}
 		c.JSON(http.StatusUnauthorized, gin.H{"error": "Invalid Google token"})
 		return
 	}
@@ -236,10 +220,6 @@ func (ac *AuthController) GoogleAuth(c *gin.Context) {
 	err = usersCollection.FindOne(ctx, bson.M{"email": email}).Decode(&user)
 	switch {
 	case err == nil:
-		if !user.EmailVerified {
-			_, _ = usersCollection.UpdateOne(ctx, bson.M{"_id": user.ID}, bson.M{"$set": bson.M{"email_verified": true}})
-			user.EmailVerified = true
-		}
 		log.Printf("[LOGIN] email=%s role=%s", email, user.Role)
 	case errors.Is(err, mongo.ErrNoDocuments):
 		user = models.User{
