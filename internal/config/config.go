@@ -121,6 +121,7 @@ func (c *Config) GetCORSOrigins() []string {
 		add(origin)
 	}
 	add(c.RENDER_EXTERNAL_URL)
+	add("https://huasteca-angular.vercel.app")
 
 	if len(origins) == 0 {
 		add("http://localhost:4200")
