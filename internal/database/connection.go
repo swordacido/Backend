@@ -101,6 +101,16 @@ func CreateIndexes() error {
 		log.Printf("Warning: failed to create venta indexes: %v", err)
 	}
 
+	returnIndexes := []mongo.IndexModel{
+		{Keys: bson.D{{Key: "created_at", Value: -1}}},
+		{Keys: bson.D{{Key: "comprador_id", Value: 1}, {Key: "created_at", Value: -1}}},
+		{Keys: bson.D{{Key: "vendedor_id", Value: 1}, {Key: "created_at", Value: -1}}},
+		{Keys: bson.D{{Key: "order_id", Value: 1}, {Key: "producto_id", Value: 1}, {Key: "status", Value: 1}}},
+	}
+	if _, err := GetCollection("return_requests").Indexes().CreateMany(ctx, returnIndexes); err != nil {
+		log.Printf("Warning: failed to create return request indexes: %v", err)
+	}
+
 	convIndexes := []mongo.IndexModel{
 		{Keys: bson.D{{Key: "last_message_at", Value: -1}}},
 		{Keys: bson.D{{Key: "customer_id", Value: 1}, {Key: "last_message_at", Value: -1}}},

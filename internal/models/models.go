@@ -24,6 +24,14 @@ const (
 	OrderStatusCancelled OrderStatus = "CANCELADO"
 )
 
+type ReturnStatus string
+
+const (
+	ReturnStatusPending  ReturnStatus = "PENDIENTE"
+	ReturnStatusApproved ReturnStatus = "APROBADA"
+	ReturnStatusRejected ReturnStatus = "RECHAZADA"
+)
+
 type ConversationStatus string
 
 const (
@@ -144,6 +152,26 @@ type Venta struct {
 	VendedorID     primitive.ObjectID `bson:"vendedor_id" json:"vendedor_id"`
 	Status         OrderStatus        `bson:"status,omitempty" json:"status,omitempty"`
 	Fecha          time.Time          `bson:"fecha" json:"fecha"`
+}
+
+type ReturnRequest struct {
+	ID              primitive.ObjectID  `bson:"_id,omitempty" json:"id"`
+	OrderID         primitive.ObjectID  `bson:"order_id" json:"order_id"`
+	OrderNumber     string              `bson:"order_number" json:"order_number"`
+	CompradorID     primitive.ObjectID  `bson:"comprador_id" json:"comprador_id"`
+	CompradorName   string              `bson:"comprador_name,omitempty" json:"comprador_name,omitempty"`
+	VendedorID      primitive.ObjectID  `bson:"vendedor_id" json:"vendedor_id"`
+	ProductoID      primitive.ObjectID  `bson:"producto_id" json:"producto_id"`
+	ProductoNombre  string              `bson:"producto_nombre" json:"producto_nombre"`
+	Cantidad        int                 `bson:"cantidad" json:"cantidad"`
+	Monto           float64             `bson:"monto" json:"monto"`
+	Reason          string              `bson:"reason" json:"reason"`
+	Status          ReturnStatus        `bson:"status" json:"status"`
+	DecisionComment string              `bson:"decision_comment,omitempty" json:"decision_comment,omitempty"`
+	ReviewedBy      *primitive.ObjectID `bson:"reviewed_by,omitempty" json:"reviewed_by,omitempty"`
+	ReviewedAt      *time.Time          `bson:"reviewed_at,omitempty" json:"reviewed_at,omitempty"`
+	CreatedAt       time.Time           `bson:"created_at" json:"created_at"`
+	UpdatedAt       time.Time           `bson:"updated_at" json:"updated_at"`
 }
 
 type Conversation struct {

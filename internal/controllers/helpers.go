@@ -107,4 +107,6 @@ const (
 	MaxSearchLen          = 50
 	MaxProductPrice       = 1000000.0
 	MaxProductStock       = 100000
+	ReturnWindowMinutes   = 10
+	MaxReturnReasonLen    = 500
 )

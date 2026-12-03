@@ -140,6 +140,14 @@ func main() {
 				orders.GET("", ventasController.GetOrders)
 				orders.POST("", ventasController.CreateOrder)
 				orders.GET("/:id", ventasController.GetOrderByID)
+				orders.POST("/:id/returns", ventasController.CreateReturnRequest)
+			}
+
+			returns := authenticated.Group("/returns")
+			returns.Use(middleware.RBACMiddleware(models.RoleADMIN, models.RoleVENDEDOR))
+			{
+				returns.GET("", ventasController.GetReturnRequests)
+				returns.PATCH("/:id/review", ventasController.ReviewReturnRequest)
 			}
 
 			chat := authenticated.Group("/chat")
